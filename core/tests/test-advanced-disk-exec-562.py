@@ -1331,28 +1331,58 @@ sync() { :; }
 
     def test_changed_leftover_partuuid_is_not_exempted(self):
         # Recorded by the state file, but the ESP now has another PARTUUID: it is not a
-        # verified leftover, so its vfat signature still stops the plan.
+        # verified leftover, so it is neither offered nor reused, and it stays untouched.
         self.crash()
         state = json.loads((self.d.base / "machine.json").read_text())
         esp = state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"][1]
         disk = next(n for n in state["lsblk"]["blockdevices"] if n["path"] == "/dev/sda")
         new_uuid = str(uuid.UUID(int=0xABCDEF))
         esp["uuid"] = new_uuid
+        key = None
         for c in disk["children"]:
             if c["path"] == esp["node"]:
                 c["partuuid"] = new_uuid
-                state["blkid"]["/dev/sda@%d" % (c["start"] * 512)] = {"TYPE": "vfat"}
+                key = "/dev/sda@%d" % (c["start"] * 512)
+                state["blkid"][key] = {"TYPE": "vfat"}
+                state["blkid"][esp["node"]] = {"TYPE": "vfat"}
         for entry in state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"]:
             entry.pop("name", None)
         for c in disk["children"]:
             c.pop("partlabel", None)
         (self.d.base / "machine.json").write_text(json.dumps(state))
         self.reload_machine()
+        before = copy.deepcopy(self.partitions())
+        node = before[1]["node"]
+        number = str(2)
         r = self.run_exec(answers=["understood", "/dev/sda"])
-        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertNotIn("left these partitions", r.stdout)
         self.assertNotIn("Type  reuse", r.stdout)
-        self.assertIn("existing signature (vfat)", self.out)
-        self.assertEqual(self.writes, [], self.out)
+        self.assertNotIn("reusing the partitions", self.out)
+        self.assertIn("missing or changed", r.stderr)
+        self.assertIn("ignoring the record of an earlier Advanced run", r.stderr)
+        untouched = r.stdout.split("Disk /dev/sda", 1)[1].split("Untouched:", 1)[1]
+        untouched = untouched.split("Disk /dev/sdb", 1)[0]
+        self.assertIn("    %s:" % node, untouched)
+        for c in self.writes:
+            self.assertNotIn(node, c, self.out)
+            if c[:2] == ["sfdisk", "--append"]:
+                for spec in c[-1].splitlines():
+                    index, fields = spec.split(":", 1)
+                    self.assertNotEqual(index.strip(), number, self.out)
+                    values = dict(x.strip().split("=", 1) for x in fields.split(",") if "=" in x)
+                    start, size = int(values["start"]), int(values["size"])
+                    self.assertTrue(start + size <= before[1]["start"]
+                                    or start >= before[1]["start"] + before[1]["size"], self.out)
+            elif c[0] == "sfdisk":
+                self.assertNotEqual(c[1], "--delete", self.out)
+                if c[1] == "--part-label":
+                    self.assertNotEqual(c[3], number, self.out)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.partitions()[:len(before)], before, self.out)
+        after = json.loads((self.d.base / "machine.json").read_text())
+        self.assertEqual(after["blkid"][key], {"TYPE": "vfat"})
+        self.assertEqual(after["blkid"][node], {"TYPE": "vfat"})
 
 
 
