@@ -641,7 +641,7 @@ adv_record_existing() {
     [[ -z $AD_PROTECTED ]] || adv_die "refusing to use $part ($AD_PROTECTED)"
   fi
   adv_check_windows_fs "$part" "${AD_DEV["$part.fstype"]:-}" "${AD_DEV["$part.fs"]:-}" \
-    "${AD_DEV["$part.bt"]:-}" || adv_die "$AD_WINDOWS_ERROR"
+    "${AD_DEV["$part.bt"]:-}" || adv_die "${AD_WINDOWS_ERROR%.}"
   [[ -n ${AD_DEV["$part.partuuid"]:-} && ${AD_DEV["$part.partuuid"]} != 00000000-0000-0000-0000-000000000000 ]] \
     || adv_die "$part has no partition UUID"
 
@@ -652,7 +652,7 @@ adv_record_existing() {
       || adv_die "root (/) on $part is $size bytes; root (/) must be at least 20000000000 bytes"
   fi
 
-  adv_check_windows_target "$part" || adv_die "$AD_WINDOWS_ERROR"
+  adv_check_windows_target "$part" || adv_die "${AD_WINDOWS_ERROR%.}"
   fs=${AD_B[TYPE]:-}
   uuid=${AD_B[UUID]:-}
   if [[ -n ${AD_B[PTTYPE]:-} ]]; then

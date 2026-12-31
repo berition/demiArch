@@ -29,6 +29,7 @@ AX_CREATED=()
 # Partitions left by an earlier Advanced run that this run reuses.
 AX_LEFT=()
 AX_LEFT_STATE=''
+AX_LEFT_OLD=''
 # Set when the leftovers were found from their GPT partition names alone.
 AX_LEFT_TAGS=0
 # Short random id for this run, written into the GPT name of each partition it creates.
