@@ -138,6 +138,8 @@ die() { echo "$*" >&2; exit 1; }
         os.makedirs(os.path.dirname(prefs))
         with open(prefs, "w") as f:
             json.dump({"browser": {"show_forward_button": "custom"}}, f)
+        # An existing profile from before demiArch shipped these defaults.
+        os.unlink(os.path.join(home, ".local", "state", "demiarch", "brave-defaults.json"))
         r = setup()
         with open(prefs) as f:
             data = json.load(f)
