@@ -595,6 +595,200 @@ def split_sentences(text):
     return [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()]
 
 
+def border_word(value):
+    n = float(value)
+    if n <= 0:
+        return "none"
+    if n < 3:
+        return "thin"
+    if n < 5:
+        return "medium"
+    return "thick"
+
+
+def size_word(value):
+    n = float(value)
+    if n <= 0:
+        return "none"
+    if n <= 4:
+        return "small"
+    if n <= 12:
+        return "medium"
+    return "large"
+
+
+def clean_technical_text(sentence):
+    sentence = sentence.replace(chr(96), "")
+    sentence = re.sub(r"(?i)</?think>", "", sentence)
+    sentence = re.sub(
+        r"\s*\(\s*([^()\s]+)\s*\)",
+        lambda m: "" if SETTING_KEY.fullmatch(m.group(1)) or m.group(1) in setting_labels()
+        else m.group(0), sentence)
+    sentence = SETTING_KEY.sub(replace_key, sentence)
+    sentence = re.sub(r"(?i)\bhyprland(?:'s)?\s+(?:settings?|configuration|config)\s+(panel|window|page)\b",
+                      r"settings \1", sentence)
+    sentence = re.sub(r"(?i)\bhyprland(?:'s)?\s+(settings?|configuration|config)\b", "settings", sentence)
+    sentence = re.sub(r"(?i)\bhyprland\.(?:conf|lua)\b", "desktop settings", sentence)
+    sentence = re.sub(r"(?i)\bhyprctl\b", "a command", sentence)
+    sentence = re.sub(r"(?i)\bhyprland's\b", "the desktop's", sentence)
+    sentence = re.sub(r"(?i)\bhyprland\b", "the desktop", sentence)
+    sentence = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", sentence)
+    sentence = re.sub(r"\s+([,.!?;:])", r"\1", sentence)
+    sentence = re.sub(r"[ \t]+", " ", sentence).strip()
+    return sentence
+
+
+def describe_size(sentence):
+    """Rewrite numeric sizes and ranges as plain descriptions."""
+    end_match = re.search(r"[.!?]+$", sentence)
+    end = end_match.group(0) if end_match else ""
+    body = sentence[:len(sentence) - len(end)] if end else sentence
+
+    # Border value stated as the current size.
+    border = re.fullmatch(
+        r"(?i)(?P<prefix>(?:currently|right now|now),?\s+)?"
+        r"(?P<subject>(?:your|the|my)\s+)?(?:window\s+)?borders?(?:\s+(?:size|width|thickness))?"
+        r"\s*(?:(?P<verb>is|are|=|:)\s*)?"
+        r"(?P<before>(?:currently|now|right now)\s+)?"
+        r"(?:(?:set|fixed)\s+(?:to|at)\s+|at\s+)?"
+        r"(?P<value>" + NUMBER + r")"
+        r"(?:\s*(?:px|pixels?))?"
+        r"(?P<after>\s+(?:right now|now|currently|at the moment))?",
+        body)
+    if border and (border.group("verb") or border.group("value")):
+        word = border_word(border.group("value"))
+        owner = (border.group("subject") or "Your ").strip()
+        if word == "none":
+            result = "You have no borders right now" if owner.lower() == "your" else "There are no borders right now"
+        else:
+            result = f"{owner} borders are {word} right now"
+        return result + (end or "")
+
+    # A change to a specific border size.
+    change = re.search(
+        r"(?i)\b(?P<verb>set|change|make|increase|decrease|reduce|adjust)\s+"
+        r"(?P<subject>(?:(?:your|the|my)\s+)?(?:window\s+)?borders?(?:\s+(?:size|width|thickness))?)"
+        r"\s+(?:to|by)\s+(?P<value>" + NUMBER + r")(?:\s*(?:px|pixels?))?",
+        sentence)
+    if change and not RANGE.search(sentence):
+        value = change.group("value")
+        subject = re.sub(r"(?i)\s+(?:size|width|thickness)$", "", change.group("subject"))
+        subject = re.sub(r"(?i)\bborder$", "borders", subject)
+        relative = re.search(r"(?i)\bby\s+-?\d", change.group(0))
+        if relative:
+            verb = change.group("verb").lower()
+            word = "thinner" if verb in ("decrease", "reduce") else "thicker"
+        else:
+            word = border_word(value)
+        if word == "none":
+            replacement = "remove " + subject
+        else:
+            replacement = "make " + subject + " " + word
+        sentence = sentence[:change.start()] + replacement + sentence[change.end():]
+
+    ranges = list(RANGE.finditer(sentence))
+    if ranges:
+        # Parenthetical ranges can be removed while keeping the surrounding sentence.
+        sentence = re.sub(r"\s*\(\s*(?:" + RANGE.pattern.replace("(?ix)", "") + r")\s*\)",
+                          "", sentence, flags=re.IGNORECASE)
+    for _ in range(4):
+        match = RANGE.search(sentence)
+        if not match:
+            break
+        before, after = sentence[:match.start()], sentence[match.end():]
+        before = re.sub(r"(?i)\s+(?:from|to|between|within|in|of|at)\s*$", " ", before)
+        range_subject = re.search(
+            r"(?i)^(?P<subject>.+?)\s+(?:can\s+)?(?:range|ranges|vary|varies|go|goes|be|is|are|"
+            r"set|must be|should be)(?:\s+anywhere)?\s*$", before)
+        if range_subject:
+            subject = range_subject.group("subject")
+            if re.fullmatch(r"(?i)it|this|that", subject):
+                sentence = "You can choose from different sizes" + after
+            elif re.search(r"(?i)\bborder", subject):
+                subject = re.sub(r"(?i)\s+(?:size|width|thickness)$", "", subject)
+                subject = re.sub(r"(?i)\bborder$", "borders", subject)
+                sentence = subject + " can be thin, medium, or thick, or turned off" + after
+            else:
+                sentence = subject + " can have different sizes" + after
+        elif re.fullmatch(r"(?i)\s*(?:please\s+)?(?:use|choose|select|pick|enter|try)\s*", before):
+            sentence = before.strip() + " the size that looks best" + after
+        elif re.search(r"(?i)\b(?:use|choose|select|pick|enter|try)\s+.+$", before):
+            sentence = before.rstrip() + " at whatever size looks best" + after
+        elif not before.strip():
+            sentence = "You can choose from different sizes" + after
+        else:
+            sentence = before.rstrip() + " at whatever size looks best" + after
+
+    # Current values of other visual settings.
+    other = re.fullmatch(
+        r"(?i)(?P<subject>(?:(?:your|the)\s+)?(?:corner rounding|rounded corners|corners|"
+        r"gaps?(?: between windows)?|space between windows|space around the screen edges|bar height))"
+        r"\s*(?:is|are|=|:)\s*(?:currently\s+)?(?:set to\s+)?"
+        r"(?P<value>" + NUMBER + r")(?:\s*(?:px|pixels?))?"
+        r"(?:\s+(?:right now|now|currently))?[.!?]?",
+        sentence)
+    if other:
+        subject = other.group("subject")
+        word = size_word(other.group("value"))
+        if re.search(r"(?i)corner|rounding", subject):
+            desc = {"none": "square", "small": "slightly rounded",
+                    "medium": "moderately rounded", "large": "very rounded"}[word]
+            return "Your corners are " + desc + " right now" + (end or "")
+        plural = bool(re.search(r"(?i)\bgaps$", subject))
+        if word == "none":
+            return subject + (" are" if plural else " is") + " turned off right now" + (end or "")
+        return subject + (" are " if plural else " is ") + word + " right now" + (end or "")
+
+    def pixel(match):
+        n = match.group(0)
+        value = re.match(r"\d+(?:\.\d+)?", n).group(0)
+        word = size_word(value)
+        return word
+
+    # Predicative size: "The bar is 20 pixels tall."
+    sentence = re.sub(
+        r"(?i)\b(is|are|was|were|looks|seems)\s+(?:about\s+|around\s+|currently\s+)?"
+        r"(\d+(?:\.\d+)?)\s*(?:px|pixels?)(?:\s+(?:tall|wide|high|thick|large|big))?",
+        lambda m: m.group(1) + " " + (
+            "not visible" if float(m.group(2)) == 0 else
+            border_word(m.group(2)) if re.search(r"(?i)\bborder", m.string[:m.start()]) else
+            size_word(m.group(2))),
+        sentence)
+    # Adjectival size: "a 3 pixel border" or "3-pixel borders".
+    sentence = re.sub(
+        r"(?i)\b(?:(a|an)\s+)?(\d+(?:\.\d+)?)[\s-]*(?:px|pixels?)\s+(?=(?:window\s+)?borders?\b)",
+        lambda m: ("no " if float(m.group(2)) == 0 else
+                   (m.group(1) + " " if m.group(1) else "") + border_word(m.group(2)) + " "),
+        sentence)
+    sentence = re.sub(r"(?i)\b(?:a|an)\s+(medium|thin|thick)\b",
+                      lambda m: "a " + m.group(1), sentence)
+    sentence = re.sub(
+        r"(?i)(\d+(?:\.\d+)?)[\s-]*(?:px|pixels?)\b",
+        lambda m: ("no extra space" if float(m.group(1)) == 0 else
+                   {"none": "no", "small": "a small amount of",
+                    "medium": "a moderate amount of", "large": "a large amount of"}[size_word(m.group(1))]
+                   + " space"),
+        sentence)
+    sentence = re.sub(r"(?i)\b(is|are) none\b", r"\1 turned off", sentence)
+    return sentence
+
+
+def fallback_reply(cleaned):
+    """Keep the cleaned draft when plain-language filtering leaves no statement."""
+    parts = split_sentences(cleaned)
+    meaningful = [part for part in parts if not THINKING.match(part)
+                  and part.lower() not in ("(no answer.)", "no answer.", "(no answer)")
+                  and re.search(r"[A-Za-z0-9]", part)]
+    if meaningful:
+        statements = [part for part in meaningful if not part.endswith("?")]
+        questions = [part for part in meaningful if part.endswith("?")]
+        chosen = statements[:1] + questions[:1] if questions else statements[:2]
+        result = " ".join(part[0].upper() + part[1:] for part in chosen)
+        if result:
+            return result
+    return "I can help you change this. What would you like it to look like?"
+
+
 def plain_reply(text, final=True):
     """Turn a model draft into a short reply for someone who is not technical."""
     text = text.replace("’", "'")
@@ -605,26 +799,24 @@ def plain_reply(text, final=True):
     if not final:
         text = re.sub(r"\[\d*\s*$", "", text)
     text = fix_spacing(text)
-    tick = chr(96)
     sentences = []
+    cleaned = []
     for sentence in split_sentences(text):
+        sentence = clean_technical_text(sentence)
+        if not sentence:
+            continue
+        cleaned.append(sentence)
         if THINKING.match(sentence):
             continue
-        if RANGE.search(sentence) or PIXELS.search(sentence):
+        if sentence.lower() in ("(no answer.)", "no answer.", "(no answer)"):
             continue
-        if re.search(r"(?i)\bhyprland(?:'s)?\s+(?:settings?|configuration|config)\b|"
-                     r"\bhyprctl\b|\bhyprland\.(?:conf|lua)\b", sentence):
-            continue
-        sentence = sentence.replace(tick, "")
-        sentence = re.sub(
-            r"\s*\(\s*([^()\s]+)\s*\)",
-            lambda m: "" if SETTING_KEY.fullmatch(m.group(1)) or m.group(1) in setting_labels()
-            else m.group(0), sentence)
-        sentence = SETTING_KEY.sub(replace_key, sentence)
-        sentence = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", sentence)
+        sentence = describe_size(sentence)
         sentence = re.sub(r"\s+([,.!?;:])", r"\1", sentence)
         sentence = re.sub(r"[ \t]+", " ", sentence).strip()
-        if sentence:
+        # A rewrite that still leaves a technical range can use the cleaned fallback later.
+        if RANGE.search(sentence) or PIXELS.search(sentence):
+            continue
+        if sentence and re.search(r"[A-Za-z0-9]", sentence):
             sentence = sentence[0].upper() + sentence[1:]
             sentences.append(sentence)
 
@@ -647,7 +839,13 @@ def plain_reply(text, final=True):
             statements.append(sentence)
     if question is not None:
         statements = statements[:1]
-    return " ".join(statements + ([question] if question else []))
+    result = " ".join(statements + ([question] if question else []))
+    if not statements:
+        original_statement = any(
+            not part.endswith("?") and not THINKING.match(part) for part in cleaned)
+        if not result or original_statement:
+            return fallback_reply(" ".join(cleaned))
+    return result
 
 
 def used_sources(chunks, question, draft, answer):
@@ -1318,13 +1516,18 @@ class ChatWindow:
                     self.tools.cancel(proposal)
                 proposals = []
             text = draft if model is None else plain_reply(draft)
-            if not text and model is not None and error is None and not proposals and draft.strip():
+            visible_draft = re.sub(r"(?is)<think>.*?(?:</think>|$)", "", draft).strip()
+            if model is not None and proposals and not CITATION.sub("", visible_draft).strip():
+                text = ""
+            if model is not None and error is not None and not visible_draft:
+                text = ""
+            if not text and model is not None and error is None and not proposals:
                 text = "I can help you change this."
                 text += " What would you like it to look like?"
             if proposals and not text:
                 text = "I can make this change for you. Would you like to confirm it below?"
             if error is None:
-                answer.set_text("Assistant: " + (text or "(No answer.)"))
+                answer.set_text("Assistant: " + (text or "I can help you change this."))
             elif isinstance(error, Cancelled):
                 answer.set_text("Assistant: " + text + "\n(Stopped.)")
             else:
@@ -1352,7 +1555,7 @@ class ChatWindow:
             if text or error is None:
                 self.history.extend([
                     {"role": "user", "content": question},
-                    {"role": "assistant", "content": text or "(No answer.)"},
+                    {"role": "assistant", "content": text or "I can help you change this."},
                 ])
             if undo_request is not None and error is None:
                 answer.set_text("Assistant: " + text)

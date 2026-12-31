@@ -594,6 +594,45 @@ class ToneTests(Base):
         self.assertEqual(assistant.search(incidental, "remove borders"), [self.BORDER])
 
 
+    def test_numeric_sizes_are_rewritten_in_plain_words(self):
+        cases = {
+            0: "You have no borders right now.",
+            1: "Your borders are thin right now.",
+            2: "Your borders are thin right now.",
+            3: "Your borders are medium right now.",
+            4: "Your borders are medium right now.",
+            5: "Your borders are thick right now.",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(assistant.plain_reply(f"Your border is {value} pixels."), expected)
+        self.assertEqual(
+            assistant.plain_reply("Your border is 3 pixels. Want them thinner?"),
+            "Your borders are medium right now. Want them thinner?")
+        self.assertEqual(assistant.plain_reply("Open the Hyprland settings panel."),
+                         "Open the settings panel.")
+        self.assertEqual(assistant.plain_reply("windows/border-size controls your windows."),
+                         "Border size controls your windows.")
+
+    def test_filtered_replies_fall_back_without_exposing_keys(self):
+        for draft in ("0-20 pixels", "0, 1, 2, 3, 4", "3 pixels. Want them thinner?",
+                      "From 0 to 20. From 5 to 10.", "", "<think>private</think>"):
+            with self.subTest(draft=draft):
+                reply = assistant.plain_reply(draft)
+                self.assertTrue(reply.strip())
+                self.assertNotIn("(No answer", reply)
+                self.assertNotIn("private", reply)
+        with mock.patch.object(assistant, "describe_size", side_effect=lambda sentence: sentence):
+            reply = assistant.plain_reply(
+                "<think>private</think>general:border_size supports 0-20 pixels [1]. "
+                "Want thinner borders?")
+        self.assertIn("Border size supports 0-20 pixels.", reply)
+        for hidden in ("general:border_size", "private", "[1]"):
+            self.assertNotIn(hidden, reply)
+        cleaned = assistant.plain_reply(
+            "Change general:border_size and windows/border-size in the Hyprland settings panel.")
+        self.assertEqual(cleaned, "Change border size and border size in the settings panel.")
+
 class ToneWindowTests(WindowTests):
     def setUp(self):
         super().setUp()
@@ -643,10 +682,10 @@ class ToneWindowTests(WindowTests):
     def test_casual_request_gets_plain_short_reply(self):
         draft = [
             "Currently, let me check your configuration.",
+            " I can change general:border_size for you [2].",
             "Use windows/border-size between 0 and 20.",
             " It ranges from 0 to 20 pixels.",
             " Open the Hyprland settings panel.",
-            " I can change general:border_size for you [2].",
             " Want thinner borders, thicker ones, or none at all?",
         ]
         self.c.cache = (assistant.current_mode(), [ToneTests.BORDER])
@@ -693,6 +732,15 @@ class ToneWindowTests(WindowTests):
         self.c.messages.show_all()
         self.assertFalse(expander.get_expanded())
         self.assertNotIn("Read from this computer:", self.visible_text())
+
+    def test_window_never_shows_no_answer_for_numeric_drafts(self):
+        for draft in ("0-20", "3 pixels", "<think>private</think>", ""):
+            with self.subTest(draft=draft):
+                self.reply("Tell me about borders", [draft])
+                reply = self.c.history[-1]["content"]
+                self.assertTrue(reply.strip())
+                self.assertNotIn("(No answer", reply)
+                self.assertNotIn("(No answer", self.visible_text())
 
     def test_details_do_not_list_unused_retrieved_sources(self):
         extra = {"source": "docs/extra-borders.md", "title": "Border colors",
