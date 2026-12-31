@@ -41,6 +41,7 @@ suites=(
 
 # Standalone tests that no run-*-tests.sh runs.
 standalone=(
+  test-agent-discoverability-705
   test-app-launcher
   test-app-choices-596
   test-app-choice-keybinds-596

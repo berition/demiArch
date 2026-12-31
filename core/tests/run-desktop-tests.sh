@@ -640,7 +640,7 @@ os_release_codename_fallbacks() {
   grep -qx 'PRETTY_NAME="demiArch 0.1.22 (Munitus)"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_ID=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_ID="0.1.22"' "$d/etc/os-release" || return 1
   [[ $(grep -c '^VERSION_CODENAME=' "$d/etc/os-release") == 1 ]] && grep -qx 'VERSION_CODENAME="munitus"' "$d/etc/os-release" || return 1
-  grep -qx 'HOME_URL="https://archlinux.org/"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
+  grep -qx 'HOME_URL="https://github.com/berition/demiArch"' "$d/etc/os-release" && grep -qx 'ID=arch' "$d/etc/os-release" || return 1
   # Running again changes nothing.
   cp "$d/etc/os-release" "$d/first"
   ( DEMIARCH_ROOT=$root DEMIARCH_DESTDIR=$d desktop_os_release >/dev/null ) || return 1
