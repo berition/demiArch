@@ -669,6 +669,135 @@ class GTKTest(Base):
         self.assertTrue(self.pump(lambda: service.closed))
 
 
+class CapturePauseMixin:
+    def start_capture_process(self):
+        script = self.base / "magic-lamp.py"
+        script.write_text("import time\ntime.sleep(30)\n")
+        proc = subprocess.Popen([sys.executable, "-B", str(script)])
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=3)
+
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if daemon._is_magic_lamp(proc.pid):
+                break
+            time.sleep(0.005)
+        self.assertTrue(daemon._is_magic_lamp(proc.pid))
+        return proc
+
+    def set_capture_pause(self, pid):
+        Path(daemon.capture_pause_path(self.env)).write_text(f"{pid}\n")
+
+    def clear_capture_pause(self):
+        Path(daemon.capture_pause_path(self.env)).unlink()
+
+
+class CapturePauseTest(CapturePauseMixin, Base):
+    def test_capture_hides_trails_and_periodic_check_resumes(self):
+        c = self.controller()
+        self.advance(c, 0.1, dx=60)
+        self.assertTrue(self.view.visible)
+        proc = self.start_capture_process()
+        self.set_capture_pause(proc.pid)
+        self.assertEqual(c.tick(), 0.2)
+        self.assertEqual(c.reason, "capture")
+        self.assertFalse(self.view.visible)
+        self.assertEqual(c.simulation["items"], [])
+        self.assertEqual(c.refresh(), 0.2)
+        self.assertEqual(c.next_delay(), 0.2)
+
+        self.clear_capture_pause()
+        self.assertIsNotNone(self.advance(c, 0.2))
+        self.assertEqual(c.reason, "idle")
+        self.advance(c, 0.1, dx=60)
+        self.assertEqual(c.reason, "active")
+        self.assertTrue(self.view.visible)
+
+    def test_stale_pause_from_dead_process_is_ignored(self):
+        proc = self.start_capture_process()
+        c = self.controller()
+        self.set_capture_pause(proc.pid)
+        self.assertTrue(daemon.capture_pause_active(self.env))
+        self.assertEqual(c.tick(), 0.2)
+        proc.terminate()
+        proc.wait(timeout=3)
+        self.assertFalse(daemon.capture_pause_active(self.env))
+        self.assertIsNotNone(self.advance(c, 0.2))
+        self.assertEqual(c.reason, "idle")
+        self.advance(c, 0.1, dx=60)
+        self.assertTrue(self.view.visible)
+
+        Path(daemon.capture_pause_path(self.env)).write_text("not a pid")
+        self.assertFalse(daemon.capture_pause_active(self.env))
+
+    def test_capture_resume_preserves_other_pause_reasons(self):
+        c = self.controller()
+        proc = self.start_capture_process()
+        self.set_capture_pause(proc.pid)
+        c.reload()
+        self.assertEqual(c.reason, "capture")
+        self.ipc.active = client(0, fullscreen=2)
+        self.clear_capture_pause()
+        self.assertIsNone(c.tick())
+        self.assertEqual(c.reason, "fullscreen")
+        self.assertFalse(self.view.visible)
+
+
+class CaptureSignalTest(CapturePauseMixin, Base):
+    pump = GTKTest.pump
+
+    @classmethod
+    def setUpClass(cls):
+        GTKTest.setUpClass.__func__(cls)
+
+    def test_signal_pauses_and_resumes_idle_service_immediately(self):
+        import signal
+        self.save()
+        self.ipc.monitors = [monitor(0, "TEST-1", 0, 0, 800, 600)]
+        self.ipc.point = [100.0, 100.0]
+        server = MockSocket(self.env, self.ipc)
+        self.addCleanup(server.close)
+        view = daemon.OverlayView(self.dg, FakeLayer(), self.cairo, self.env)
+        service = daemon.Service(self.dg, daemon.Hyprland(self.env), view, self.env)
+        previous = signal.getsignal(daemon.CAPTURE_PAUSE_SIGNAL)
+        self.addCleanup(service.stop)
+        service.begin()
+        self.assertTrue(self.pump(lambda: bool(server.peers)))
+        proc = self.start_capture_process()
+
+        # A fullscreen daemon has no timer, so only the signal can wake it immediately.
+        for fullscreen in (False, True):
+            with self.subTest(fullscreen=fullscreen):
+                if fullscreen:
+                    self.ipc.active = client(0, fullscreen=2)
+                    service.refresh()
+                    self.assertEqual(service.controller.reason, "fullscreen")
+                    self.assertEqual(service.timer, 0)
+                else:
+                    self.assertEqual(service.controller.reason, "idle")
+                self.set_capture_pause(proc.pid)
+                os.kill(os.getpid(), daemon.CAPTURE_PAUSE_SIGNAL)
+                self.assertTrue(self.pump(
+                    lambda: service.controller.reason == "capture", timeout=0.5))
+                self.assertEqual(daemon._read_runtime(service.files[1])["reason"], "capture")
+                self.assertNotEqual(service.timer, 0)
+                self.assertTrue(all(not r["window"].get_visible()
+                                    for r in view.windows.values()))
+
+                self.clear_capture_pause()
+                os.kill(os.getpid(), daemon.CAPTURE_PAUSE_SIGNAL)
+                expected = "fullscreen" if fullscreen else "idle"
+                self.assertTrue(self.pump(
+                    lambda: service.controller.reason == expected, timeout=0.5))
+
+        service.stop()
+        self.assertEqual(signal.getsignal(daemon.CAPTURE_PAUSE_SIGNAL), previous)
+
+
 if __name__ == "__main__":
     in_virtual_display()
     unittest.main(verbosity=1)

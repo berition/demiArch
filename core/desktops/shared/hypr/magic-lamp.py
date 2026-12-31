@@ -28,6 +28,7 @@ CLI:
   magic-lamp.py clear-cache [--address ADDR]
 """
 
+import contextlib
 import argparse
 import copy
 import datetime
@@ -1009,7 +1010,8 @@ def window_excluded_reason(state, environ=None):
     return None
 
 
-def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CAPTURE_BORDER_PAD):
+def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CAPTURE_BORDER_PAD,
+                                title_bar_height=0):
     """True when capture_rect plausibly matches window_rect (plus border pads, clamped).
 
     Border expansion only moves edges outward by at most border_size + extra borders, and
@@ -1023,7 +1025,10 @@ def capture_rect_matches_window(capture_rect, window_rect, max_border_pad=MAX_CA
     pad = float(max_border_pad)
     if (window_rect.x - capture_rect.x) > pad:
         return False
-    if (window_rect.y - capture_rect.y) > pad:
+    title_bar = max(0.0, float(title_bar_height or 0))
+    if not math.isfinite(title_bar):
+        return False
+    if (window_rect.y - capture_rect.y) > pad + title_bar:
         return False
     if ((capture_rect.x + capture_rect.w) - (window_rect.x + window_rect.w)) > pad:
         return False
@@ -1168,6 +1173,439 @@ def overlay_window_lost(direction, state, *, initial_rect=None, tolerance=2.0):
     return False
 
 
+# ── Keep the pointer and cursor trails out of captured frames ─────────────────────────────
+# grim copies the monitor's last rendered frame. With software cursors that frame contains the
+# pointer, and the cursor-trails overlay is a layer above the windows, so both can end up in
+# the lamp's texture and be drawn (and warped) with the window. Pause trails and temporarily
+# move a software cursor out of the capture region while grim runs.
+
+TRAILS_PAUSE_SIGNAL = getattr(signal, "SIGRTMIN", None)
+CAPTURE_SETTLE_S = 0.04
+CAPTURE_PREPARE_S = 0.18
+CAPTURE_WARP_LIMIT_S = 0.10
+
+
+def trails_capture_pause_path():
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and os.path.isabs(runtime):
+        return os.path.join(runtime, "demiarch-cursor-trails.capture-pause")
+    return None
+
+
+def _trails_daemon_pid():
+    """PID of the running cursor-trails daemon that supports capture pauses, or None."""
+    path = trails_capture_pause_path()
+    if not path or TRAILS_PAUSE_SIGNAL is None:
+        return None
+    lock = os.path.join(os.path.dirname(path), "demiarch-cursor-trails.lock")
+    try:
+        import fcntl
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None  # nobody holds the lock: not running
+        except BlockingIOError:
+            pass
+        pid = int(os.read(fd, 32).decode("ascii").strip())
+    except (OSError, ValueError, UnicodeError):
+        return None
+    finally:
+        os.close(fd)
+    if pid <= 1:
+        return None
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            args = fh.read().split(b"\0")
+        names = [os.path.basename(a) for a in args]
+        daemon = b"cursor_trails_daemon.py" in names or any(
+            name == b"cursor_trails.py" and args[i + 1:i + 2] == [b"daemon"]
+            for i, name in enumerate(names))
+        if not daemon:
+            return None
+        # An unhandled real-time signal terminates the process. Older or starting daemons
+        # must not receive it.
+        with open(f"/proc/{pid}/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("SigCgt:"):
+                    caught = int(line.split()[1], 16)
+                    return pid if caught & (1 << (int(TRAILS_PAUSE_SIGNAL) - 1)) else None
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return None
+
+
+def _trails_daemon_reason():
+    path = trails_capture_pause_path()
+    if not path:
+        return None
+    try:
+        with open(os.path.join(os.path.dirname(path), "demiarch-cursor-trails.json"),
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data.get("reason") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _signal_trails_daemon(pid):
+    if TRAILS_PAUSE_SIGNAL is None or not pid:
+        return
+    try:
+        os.kill(pid, TRAILS_PAUSE_SIGNAL)
+    except OSError:
+        pass
+
+
+def pause_trails_for_capture():
+    """Ask the cursor-trails daemon to hide its overlay. Returns the daemon PID when asked."""
+    path = trails_capture_pause_path()
+    pid = _trails_daemon_pid()
+    if not path or not pid:
+        return None
+    directory = os.path.dirname(path)
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".demiarch-capture-", dir=directory)
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(f"{os.getpid()}\n")
+        os.replace(tmp, path)
+        tmp = None
+    except OSError:
+        return None
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    _signal_trails_daemon(pid)
+    return pid
+
+
+def resume_trails_after_capture(pid):
+    path = trails_capture_pause_path()
+    removed = False
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                owner = fh.read(32).strip()
+            if owner == str(os.getpid()):
+                os.unlink(path)
+                removed = True
+        except (OSError, UnicodeError):
+            pass
+    if pid or removed:
+        _signal_trails_daemon(pid or _trails_daemon_pid())
+
+
+def _num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _capture_frame_wait_s(monitors=None, rect=None):
+    """Two frame times of the captured or focused monitor, falling back to 60 Hz."""
+    refresh = 60.0
+    if monitors is None:
+        monitors = _hyprctl_json(["monitors"], timeout=0.06)
+    if isinstance(monitors, list):
+        selected = None
+        if rect is not None:
+            for m in monitors:
+                box = _capture_monitor_box(m)
+                if box and box[0] <= rect.cx < box[2] and box[1] <= rect.cy < box[3]:
+                    selected = m
+                    break
+        if selected is None:
+            selected = next((m for m in monitors if isinstance(m, dict) and m.get("focused")), None)
+        if selected is not None:
+            rate = selected.get("refreshRate")
+            if _num(rate) and 0 < rate <= 1000:
+                refresh = max(float(rate), 10.0)
+    return 2.0 / refresh
+
+
+def _capture_monitor_box(m):
+    if not isinstance(m, dict) or m.get("disabled"):
+        return None
+    x, y, w, h = m.get("x"), m.get("y"), m.get("width"), m.get("height")
+    scale = m.get("scale", 1)
+    if not all(_num(v) for v in (x, y, w, h, scale)) or w <= 0 or h <= 0 or scale <= 0:
+        return None
+    w, h = w / scale, h / scale
+    transform = m.get("transform", 0)
+    if isinstance(transform, int) and transform % 2 == 1:
+        w, h = h, w
+    return x, y, x + w, y + h
+
+
+def _capture_hardware_cursor(rect, mode, monitors):
+    """True only when every captured monitor reports a hardware cursor."""
+    if type(mode) is not int or mode not in (0, 2) or not isinstance(monitors, list):
+        return False
+    relevant = []
+    for m in monitors:
+        box = _capture_monitor_box(m)
+        if box and box[0] < rect.right and rect.x < box[2] and box[1] < rect.bottom and rect.y < box[3]:
+            relevant.append(m)
+    return bool(relevant) and all(m.get("hardwareCursorsInUse") is True for m in relevant)
+
+
+def _capture_cursor_margin():
+    # Leave room for the whole cursor image, including rotation and stretching.
+    size = 24
+    for name in ("HYPRCURSOR_SIZE", "XCURSOR_SIZE"):
+        try:
+            size = max(size, int(os.environ.get(name, "0")))
+        except ValueError:
+            pass
+    return max(96, 3 * size)
+
+
+def _capture_warp_target(rect, monitors, original, margin):
+    ox, oy = original
+    def outside(x, y):
+        return (x < rect.x - margin or x > rect.right + margin
+                or y < rect.y - margin or y > rect.bottom + margin)
+
+    same, other = [], []
+    for m in monitors if isinstance(monitors, list) else []:
+        box = _capture_monitor_box(m)
+        if not box or m.get("mirrorOf", "none") not in ("none", "", None):
+            continue
+        # Stay inside the monitor edges, allowing for cursor:hotspot_padding (up to 20).
+        x0, y0, x1, y1 = math.ceil(box[0] + 21), math.ceil(box[1] + 21), math.floor(box[2] - 21), math.floor(box[3] - 21)
+        if x0 > x1 or y0 > y1:
+            continue
+        px, py = min(x1, max(x0, ox)), min(y1, max(y0, oy))
+        candidates = [
+            (math.floor(rect.x - margin - 1), py),
+            (math.ceil(rect.right + margin + 1), py),
+            (px, math.floor(rect.y - margin - 1)),
+            (px, math.ceil(rect.bottom + margin + 1)),
+            (x0, y0), (x1, y0), (x0, y1), (x1, y1),
+            ((x0 + x1) // 2, (y0 + y1) // 2),
+        ]
+        target = same if (box[0] < rect.right and rect.x < box[2]
+                          and box[1] < rect.bottom and rect.y < box[3]) else other
+        target.extend((x, y) for x, y in candidates
+                      if x0 <= x <= x1 and y0 <= y <= y1 and outside(x, y))
+    candidates = same or other
+    if not candidates:
+        return None
+    return min(candidates, key=lambda p: (p[0] - ox) ** 2 + (p[1] - oy) ** 2)
+
+
+def _warp_cursor_for_capture(pos, timeout=0.1):
+    x, y = pos
+    try:
+        res = subprocess.run(
+            ["hyprctl", "eval", f"hl.dispatch(hl.dsp.cursor.move({{ x = {x}, y = {y} }}))"],
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+        return res.returncode == 0 and (res.stdout or "").strip() in ("ok", "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def restore_cursor_position_after_capture(original):
+    if original is not None and not _warp_cursor_for_capture(original):
+        log_diagnostic("info", "could not restore the cursor position after capture; retrying")
+        if not _warp_cursor_for_capture(original):
+            log_diagnostic("error", "could not restore the cursor position after capture")
+
+
+def _capture_dynamic_cursors():
+    """True when dynamic cursors is loaded, enabled, and animating the cursor."""
+    plugins = _hyprctl_json(["plugin", "list"], timeout=0.06)
+    if not isinstance(plugins, list):
+        return False
+    loaded = any(isinstance(p, dict) and str(p.get("name", "")).lower().replace("_", "-")
+                 in ("dynamic-cursors", "hypr-dynamic-cursors") for p in plugins)
+    if not loaded:
+        return False
+    enabled = _hyprctl_json(["getoption", "plugin:dynamic-cursors:enabled"], timeout=0.06)
+    if isinstance(enabled, dict):
+        value = enabled.get("bool", enabled.get("int"))
+        if value is not None and not value:
+            return False
+    mode = _hyprctl_json(["getoption", "plugin:dynamic-cursors:mode"], timeout=0.06)
+    if isinstance(mode, dict) and str(mode.get("str", "")).strip().lower() == "none":
+        return False
+    return True
+
+
+def _capture_trails_layer_present(timeout):
+    layers = _hyprctl_json(["layers"], timeout=timeout)
+    if not isinstance(layers, dict):
+        return None
+    for monitor in layers.values():
+        levels = monitor.get("levels") if isinstance(monitor, dict) else None
+        if not isinstance(levels, dict):
+            continue
+        for entries in levels.values():
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("namespace") == "demiarch-cursor-trails":
+                        return True
+    return False
+
+
+def _wait_for_capture_warp(state, monitors, rect):
+    """Confirm the new cursor position, then allow the captured monitor two frames."""
+    deadline = state["warp_deadline"]
+    tx, ty = state["warp_target"]
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        pos = _hyprctl_json(["cursorpos"], timeout=remaining)
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        if (isinstance(pos, dict) and _num(pos.get("x")) and _num(pos.get("y"))
+                and abs(pos["x"] - tx) <= 1 and abs(pos["y"] - ty) <= 1):
+            break
+        time.sleep(min(0.005, deadline - now))
+    frame = _capture_frame_wait_s(monitors, rect)
+    if now + frame > deadline:
+        return False
+    time.sleep(frame)
+    return time.monotonic() <= deadline
+
+
+def warp_cursor_for_capture(state, rect, monitors):
+    """Move a software cursor out of the capture region. Returns the outcome."""
+    if rect is None or not isinstance(monitors, list):
+        return "skip"
+    zoom = _hyprctl_json(["getoption", "cursor:zoom_factor"], timeout=0.06)
+    # Moving the cursor while zoomed would also move the captured view.
+    if isinstance(zoom, dict) and _num(zoom.get("float")) and zoom["float"] != 1:
+        return "skip"
+    cursor = _hyprctl_json(["cursorpos"], timeout=0.06)
+    if not isinstance(cursor, dict) or not _num(cursor.get("x")) or not _num(cursor.get("y")):
+        return "skip"
+    original = (cursor["x"], cursor["y"])
+    margin = _capture_cursor_margin()
+    ox, oy = original
+    if (ox < rect.x - margin or ox > rect.right + margin
+            or oy < rect.y - margin or oy > rect.bottom + margin):
+        return "outside"
+    target = _capture_warp_target(rect, monitors, original, margin)
+    if target is None:
+        return "skip"
+    # A timed-out request may still have reached the compositor.
+    state["warp"] = original
+    state["warp_target"] = target
+    state["warp_deadline"] = time.monotonic() + CAPTURE_WARP_LIMIT_S
+    if _warp_cursor_for_capture(target, timeout=CAPTURE_WARP_LIMIT_S):
+        return "warped"
+    restore_cursor_position_after_capture(original)
+    state["warp"] = None
+    return "skip"
+
+
+@contextlib.contextmanager
+def capture_without_cursor(rect=None):
+    """Pause cursor trails and keep the pointer out of the captured frame."""
+    started = time.monotonic()
+    deadline = started + CAPTURE_PREPARE_S - CAPTURE_SETTLE_S
+    state = {"warp": None}
+    trails_pid = None
+    previous = {}
+    cleaning = False
+
+    def terminate(signum, _frame):
+        nonlocal cleaning
+        if not cleaning:
+            cleaning = True
+            raise SystemExit(128 + signum)
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            # minimize.sh uses timeout, which sends SIGTERM. Run cleanup before exiting.
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) == signal.SIG_DFL:
+                    previous[sig] = signal.signal(sig, terminate)
+        try:
+            trails_pid = pause_trails_for_capture()
+        except Exception as exc:
+            log_diagnostic("info", f"could not pause cursor trails for capture: {exc}")
+        warped = False
+        monitors = None
+        hardware = False
+        try:
+            if rect is not None and shutil.which("hyprctl"):
+                option = _hyprctl_json(["getoption", "cursor:no_hardware_cursors"], timeout=0.06)
+                mode = option.get("int") if isinstance(option, dict) else None
+                monitors = _hyprctl_json(["monitors"], timeout=0.06)
+                hardware = _capture_hardware_cursor(rect, mode, monitors)
+                if hardware and _capture_dynamic_cursors():
+                    hardware = False
+            if not hardware and rect is not None and shutil.which("hyprctl"):
+                try:
+                    warped = warp_cursor_for_capture(state, rect, monitors) == "warped"
+                except Exception as exc:
+                    log_diagnostic("info", f"could not move the cursor for capture: {exc}")
+                    if state["warp"] is not None:
+                        restore_cursor_position_after_capture(state["warp"])
+                        state["warp"] = None
+        except Exception as exc:
+            log_diagnostic("info", f"could not move the cursor for capture: {exc}")
+        try:
+            if warped and not _wait_for_capture_warp(state, monitors, rect):
+                # The user may have moved the mouse. Capture anyway; finally restores the cursor.
+                log_diagnostic("info", "cursor move was not confirmed before capture; capturing anyway")
+
+            trails_cleared_at = None
+            if trails_pid:
+                while True:
+                    if _trails_daemon_reason() == "capture":
+                        trails_cleared_at = time.monotonic()
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.005, remaining))
+                if trails_cleared_at is not None and shutil.which("hyprctl"):
+                    # The daemon unmaps its overlay. Confirm that the compositor no longer
+                    # lists it, then let the compositor present the cleared frame.
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        present = _capture_trails_layer_present(max(0.005, min(0.04, remaining)))
+                        if present is not True:
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            log_diagnostic("info", "cursor trails overlay is still mapped before capture")
+                            break
+                        time.sleep(min(0.005, remaining))
+                    trails_cleared_at = time.monotonic()
+
+            if trails_cleared_at is not None:
+                frame_wait = _capture_frame_wait_s(monitors, rect)
+                remaining = trails_cleared_at + frame_wait - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+        except Exception as exc:
+            log_diagnostic("info", f"could not wait for cursor or cursor trails: {exc}")
+        yield
+    finally:
+        cleaning = True
+        try:
+            try:
+                restore_cursor_position_after_capture(state["warp"])
+            except Exception as exc:
+                log_diagnostic("info", f"could not restore the cursor position after capture: {exc}")
+            try:
+                resume_trails_after_capture(trails_pid)
+            except Exception as exc:
+                log_diagnostic("info", f"could not resume cursor trails after capture: {exc}")
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
 def capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, backend=None):
     """Capture a window's region to a PNG file. Returns (ok, path_or_none, method_or_reason)."""
     ok, path, reason = _capture_window_frame(
@@ -1222,28 +1660,29 @@ def _capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, b
             pass
 
     try:
-        for idx, cmd in enumerate(commands):
-            remaining = deadline - time.monotonic()
-            if idx > 0 and remaining <= 0.01:
+        with capture_without_cursor(rect):
+            for idx, cmd in enumerate(commands):
+                remaining = deadline - time.monotonic()
+                if idx > 0 and remaining <= 0.01:
+                    drop_tmp()
+                    return False, None, f"capture_timeout:{tool}"
+                res = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s if idx == 0 else max(0.01, remaining),
+                    check=False,
+                )
+                if res.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+                    os.replace(tmp, dest)
+                    return True, dest, tool
                 drop_tmp()
-                return False, None, f"capture_timeout:{tool}"
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s if idx == 0 else max(0.01, remaining),
-                check=False,
-            )
-            if res.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
-                os.replace(tmp, dest)
-                return True, dest, tool
-            drop_tmp()
-            if idx + 1 < len(commands) and _grim_rejected_compression_flag(res):
-                log_diagnostic("info", "grim rejected -l 0; retrying capture without it")
-                continue
-            detail = " ".join((res.stderr or "").split())[:200]
-            return False, None, f"capture_failed:{tool}" + (f":{detail}" if detail else "")
-        return False, None, f"capture_failed:{tool}"
+                if idx + 1 < len(commands) and _grim_rejected_compression_flag(res):
+                    log_diagnostic("info", "grim rejected -l 0; retrying capture without it")
+                    continue
+                detail = " ".join((res.stderr or "").split())[:200]
+                return False, None, f"capture_failed:{tool}" + (f":{detail}" if detail else "")
+            return False, None, f"capture_failed:{tool}"
     except subprocess.TimeoutExpired:
         drop_tmp()
         return False, None, f"capture_timeout:{tool}:{int(timeout_ms)}ms"
@@ -3702,7 +4141,8 @@ def cmd_capture(args):
             pre_fail = "window_gone"
         elif not before.get("mapped") or before.get("hidden"):
             pre_fail = "window_unmapped"
-        elif not capture_rect_matches_window(rect, before.get("rect")):
+        elif not capture_rect_matches_window(rect, before.get("rect"),
+                                             title_bar_height=getattr(args, "title_bar_height", 0)):
             pre_fail = "capture_rect_mismatch"
 
     after = None
@@ -4051,6 +4491,8 @@ def build_parser():
     p_cap = sub.add_parser("capture", help="Capture and cache a window frame")
     p_cap.add_argument("address", help="Window address (0x...)")
     p_cap.add_argument("--rect", help="Window screen rect X,Y,W,H")
+    p_cap.add_argument("--title-bar-height", type=int, default=0,
+                       help="Height of the title bar included above the window in --rect")
     p_cap.add_argument("--output", help="Output PNG path")
     p_cap.add_argument("--dry-run", action="store_true", help="Plan capture without executing")
     p_cap.add_argument("--force", action="store_true", help="Capture even when disabled")

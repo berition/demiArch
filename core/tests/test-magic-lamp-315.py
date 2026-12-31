@@ -1145,5 +1145,160 @@ class TestEnvironmentOverrides(unittest.TestCase):
                 self.assertEqual(ml.load_config()["enabled"], saved)
 
 
+
+class TestDecoratedRectMath(unittest.TestCase):
+    """Pure decorated-frame calculation used by minimize.sh."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(MINIMIZE_SH_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        start = src.index("def decorated_frame(")
+        end = src.index("    def r2:", start)
+        cls.program = src[start:end]
+
+    def frame(self, rect="120,80,900,600", mon="0 0 1920 1080", border=3, bar=0, fullscreen=False):
+        out = subprocess.run(
+            ["jq", "-cn", "--arg", "rect", rect, "--arg", "mon", mon,
+             "--argjson", "b", str(border), "--argjson", "bar", str(bar),
+             "--argjson", "fs", json.dumps(fullscreen),
+             self.program + " decorated_frame($rect; $mon; $b; $bar; $fs)"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        if not out:
+            return None
+        data = json.loads(out)
+        x, y, w, h = [round(float(v)) for v in rect.split(",")]
+        left, top, right, bottom = data["pads"]
+        return [x - left, y - top, w + left + right, h + top + bottom], data["clips"]
+
+    def test_border_only(self):
+        self.assertEqual(self.frame(), ([117, 77, 906, 606], [0, 0, 0, 0]))
+
+    def test_hyprbar_plus_border(self):
+        self.assertEqual(self.frame(bar=28), ([117, 49, 906, 634], [0, 0, 0, 0]))
+        self.assertEqual(self.frame(border=0, bar=28), ([120, 52, 900, 628], [0, 0, 0, 0]))
+
+    def test_fullscreen_or_no_border(self):
+        self.assertEqual(self.frame(border=0), ([120, 80, 900, 600], [0, 0, 0, 0]))
+        self.assertEqual(self.frame(bar=28, fullscreen=True), ([120, 80, 900, 600], [0, 0, 0, 0]))
+
+    def test_clamped_to_monitor_edges(self):
+        self.assertEqual(
+            self.frame(rect="-1530,10,400,300", mon="-1536 0 1536 864", bar=28),
+            ([-1533, 0, 406, 313], [0, 21, 0, 0]))
+        self.assertEqual(
+            self.frame(rect="-1536,0,1536,864", mon="-1536 0 1536 864", bar=28),
+            ([-1536, 0, 1536, 864], [3, 31, 3, 3]))
+        self.assertEqual(
+            self.frame(rect="1800,780,120,300", bar=28),
+            ([1797, 749, 123, 331], [0, 0, 3, 3]))
+
+    def test_capture_validation_includes_title_bar(self):
+        win = ml.Rect(100, 100, 800, 600)
+        captured = ml.Rect(75, 35, 850, 690)
+        self.assertFalse(ml.capture_rect_matches_window(captured, win))
+        self.assertTrue(ml.capture_rect_matches_window(captured, win, title_bar_height=40))
+        self.assertFalse(ml.capture_rect_matches_window(ml.Rect(75, -50, 850, 775), win,
+                                                        title_bar_height=40))
+
+
+class TestDecoratedCapture(TestBorderCapture):
+    def setUp(self):
+        super().setUp()
+        self.env["HOME"] = self.tmp.name
+        self.configure()
+
+    def configure(self, border=3, rounding=0, bars=True):
+        opts = {"general:border_size": {"int": border}, "decoration:rounding": {"int": rounding}}
+        if bars:
+            opts.update({
+                "plugin:hyprbars:bar_height": {"int": 28},
+                "plugin:hyprbars:enabled": {"bool": True},
+                "plugin:hyprbars:bar_padding": {"int": 10},
+                "plugin:hyprbars:bar_part_of_window": {"bool": True},
+                "plugin:hyprbars:bar_precedence_over_border": {"bool": True},
+            })
+        self.options(opts)
+
+    def expect(self, rect, pads=None):
+        cap, mn, rs = self.cycle()
+        self.assertIn("--rect " + rect, cap)
+        for line in (mn, rs):
+            self.assertIn("--source " + rect, line)
+            if pads is not None:
+                self.assertIn("--border-pads " + pads, line)
+        return cap
+
+    def reset_log(self):
+        open(os.path.join(self.mock, "lamp.log"), "w").close()
+
+    def test_title_bar_from_saved_settings(self):
+        self.configure(border=5)
+        cap = self.expect("115,47,910,638", "5,5,5,5")
+        self.assertIn("--title-bar-height 28", cap)
+
+    def test_title_bar_with_no_border(self):
+        self.configure(border=0)
+        self.expect("120,52,900,628")
+
+    def test_default_title_bar_and_border(self):
+        self.expect("117,49,906,634", "3,3,3,3")
+
+    def test_no_hyprbars_plugin(self):
+        self.configure(bars=False)
+        cap = self.expect("117,77,906,606", "3,3,3,3")
+        self.assertNotIn("--title-bar-height", cap)
+
+    def test_bar_outside_the_border(self):
+        path = os.path.join(self.mock, "options.json")
+        with open(path, encoding="utf-8") as fh:
+            opts = json.load(fh)
+        opts["plugin:hyprbars:bar_precedence_over_border"] = {"bool": False}
+        self.options(opts)
+        self.expect("117,49,906,634", "3,0,3,3")
+
+    def test_fallback_respects_windows_without_bars(self):
+        for fields in ({"tags": ["game*"]}, {"tags": [], "title": "Picture-in-Picture"}):
+            self.reset_log()
+            self.client(**fields)
+            self.expect("117,77,906,606")
+        self.reset_log()
+        self.client(tags=[], title="Panel", **{"class": "org.demiarch.panel"})
+        self.expect("120,80,900,600")
+
+    def test_fallback_respects_disabled_title_bars(self):
+        cfg = os.path.join(self.env["XDG_CONFIG_HOME"], "demiarch")
+        os.makedirs(cfg, exist_ok=True)
+        with open(os.path.join(cfg, "hyprbars"), "w", encoding="utf-8") as fh:
+            fh.write("never\n")
+        self.expect("117,77,906,606")
+
+    def test_fractional_scale_clamps_title_bar_and_border(self):
+        # 2400x1350 at 1.25 is 1920x1080 logical pixels; the second monitor starts at x=-1920.
+        self.write_json("monitors.json", [{"id": 0, "x": -1920, "y": 0, "width": 2400, "height": 1350,
+                                           "scale": 1.25, "transform": 0}])
+        self.client(at=[-1918, 20], size=[900, 600])
+        _, mn, _ = self.cycle()
+        lamp = self.log("lamp.log")
+        cap = next(e for e in lamp if e.startswith("capture"))
+        self.assertIn("--rect -1920,0,905,623", cap)
+        self.assertIn("--source -1920,0,905,623", mn)
+        self.assertIn("--border-pads 2,0,3,3", mn)
+
+    def test_fullscreen_window_uses_plain_rect(self):
+        self.client(fullscreen=2)
+        # The restore of a fullscreen window is exercised separately; check the minimize capture.
+        r = self.run_min("minimize", "0xa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.wait_for(lambda: any(e.startswith("animate minimize") for e in self.log("lamp.log")))
+        lamp = self.log("lamp.log")
+        self.assertIn("--rect 120,80,900,600", next(e for e in lamp if e.startswith("capture")))
+        self.assertIn("--source 120,80,900,600", next(e for e in lamp if e.startswith("animate minimize")))
+
+
+for _name in [n for n in dir(TestBorderCapture) if n.startswith("test_")]:
+    setattr(TestDecoratedCapture, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

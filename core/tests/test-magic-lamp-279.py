@@ -1253,5 +1253,715 @@ class TestWiringAndDocs(unittest.TestCase):
         self.assertIn("magic-lamp.md", readme)
 
 
+class TestCaptureWithoutCursor(unittest.TestCase):
+    FAKE_DAEMON = r"""
+import fcntl, json, os, signal, sys
+runtime = os.environ["XDG_RUNTIME_DIR"]
+lock = open(os.path.join(runtime, "demiarch-cursor-trails.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+lock.write(str(os.getpid()))
+lock.flush()
+
+def publish(*_args):
+    reason = "capture" if os.path.exists(os.path.join(
+        runtime, "demiarch-cursor-trails.capture-pause")) else "idle"
+    tmp = os.path.join(runtime, "status.tmp")
+    with open(tmp, "w") as fh:
+        json.dump({"reason": reason, "pid": os.getpid()}, fh)
+    os.replace(tmp, os.path.join(runtime, "demiarch-cursor-trails.json"))
+
+if sys.argv[1] == "normal":
+    signal.signal(signal.SIGRTMIN, publish)
+elif sys.argv[1] == "silent":
+    signal.signal(signal.SIGRTMIN, lambda *_args: None)
+publish()
+print("ready", flush=True)
+while True:
+    signal.pause()
+"""
+
+    def setUp(self):
+        import contextlib
+        from unittest import mock
+        from pathlib import Path
+        self.mock = mock
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.base = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.runtime = self.base / "runtime"
+        self.runtime.mkdir()
+        self.pause = self.runtime / "demiarch-cursor-trails.capture-pause"
+        self.out = self.base / "frame.png"
+        self.stack.enter_context(mock.patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "XDG_STATE_HOME": str(self.base / "state"),
+            "WAYLAND_DISPLAY": "wayland-test",
+        }))
+        self.invisible = False
+        self.known_cursor = True
+        self.cursor_writes = []
+        self.position = [100, 100]
+        self.warps = []
+        self.zoomed = False
+        self.addCleanup(lambda: self.assertEqual(self.cursor_writes, [], "capture wrote cursor invisibility"))
+        self.captures = []
+        self.outcome = "ok"
+        self.hide_failure = None
+        self.daemons = []
+        which = lambda name, *a, **kw: "/usr/bin/" + name if name in (
+            "grim", "wayshot", "hyprctl") else None
+        self.stack.enter_context(mock.patch.object(ml.shutil, "which", side_effect=which))
+        self.stack.enter_context(mock.patch.object(ml, "_capture_bounds", return_value=None))
+        self.stack.enter_context(mock.patch.object(
+            ml, "_hyprctl_json", side_effect=self.query))
+        self.stack.enter_context(mock.patch.object(ml.subprocess, "run", side_effect=self.run_command))
+
+    def stop_process(self, proc):
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+        if proc.stdout:
+            proc.stdout.close()
+
+    def start_daemon(self, mode="normal"):
+        import subprocess as sp
+        script = self.base / "cursor_trails_daemon.py"
+        script.write_text(self.FAKE_DAEMON)
+        proc = sp.Popen([sys.executable, "-B", str(script), mode],
+                        env=dict(os.environ), stdout=sp.PIPE, text=True)
+        self.stack.callback(self.stop_process, proc)
+        import select
+        ready, _, _ = select.select([proc.stdout], [], [], 3)
+        self.assertTrue(ready, "fake cursor trails daemon did not start")
+        self.assertEqual(proc.stdout.readline().strip(), "ready")
+        return proc
+
+    def query(self, args, timeout=0.35):
+        if self.known_cursor:
+            if args == ["getoption", "cursor:no_hardware_cursors"]:
+                return {"int": 1}
+            if args == ["monitors"]:
+                return [{"x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1,
+                         "refreshRate": 120, "focused": True, "hardwareCursorsInUse": False}]
+            if args == ["cursorpos"]:
+                return {"x": self.position[0], "y": self.position[1]}
+        return None
+
+    def trails_reason(self):
+        path = self.runtime / "demiarch-cursor-trails.json"
+        return json.loads(path.read_text())["reason"] if path.exists() else None
+
+    def run_command(self, cmd, **kwargs):
+        cmd = list(cmd)
+        if cmd[:1] == ["hyprctl"]:
+            text = " ".join(str(part) for part in cmd)
+            if "invisible" in text:
+                self.cursor_writes.append(text)
+                self.fail("capture must not write cursor invisibility")
+            if "hl.dsp.cursor.move" in text:
+                import re
+                match = re.search(r"x = ([-\d.]+), y = ([-\d.]+)", text)
+                self.assertIsNotNone(match)
+                self.position = [float(match.group(1)), float(match.group(2))]
+                self.warps.append(tuple(self.position))
+                return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+        self.assertIn(cmd[0], ("grim", "wayshot"))
+        self.captures.append({
+            "cmd": cmd,
+            "pause": self.pause.read_text().strip() if self.pause.exists() else None,
+            "trails": self.trails_reason(),
+            "position": tuple(self.position),
+        })
+        if self.outcome == "raise":
+            raise RuntimeError("capture interrupted")
+        if self.outcome == "timeout":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        if self.outcome == "terminate":
+            import signal
+            os.kill(os.getpid(), signal.SIGTERM)
+        if self.outcome == "old-grim" and "-l" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "grim: invalid option -- 'l'")
+        with open(cmd[-1], "wb") as fh:
+            fh.write(b"PNGDATA")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def capture(self, backend="grim"):
+        return ml._capture_window_frame(
+            "0xa", ml.Rect(10, 20, 300, 200), output_path=str(self.out), backend=backend)
+
+    def wait_trails(self, reason):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if self.trails_reason() == reason:
+                return
+            time.sleep(0.005)
+        self.fail(f"cursor trails did not become {reason}: {self.trails_reason()}")
+
+    def test_capture_commands_never_include_cursor(self):
+        for outcome, backend in (("ok", "grim"), ("old-grim", "grim"), ("ok", "wayshot")):
+            with self.subTest(outcome=outcome, backend=backend):
+                self.captures.clear()
+                self.outcome = outcome
+                self.assertTrue(self.capture(backend)[0])
+                self.assertEqual(len(self.captures), 2 if outcome == "old-grim" else 1)
+                for item in self.captures:
+                    self.assertNotIn("-c", item["cmd"])
+                    self.assertNotIn("--cursor", item["cmd"])
+                    self.assertNotIn("-cursor", item["cmd"])
+
+    def test_trails_and_cursor_are_hidden_during_capture_and_restored(self):
+        proc = self.start_daemon()
+        for outcome in ("ok", "raise", "timeout"):
+            with self.subTest(outcome=outcome):
+                self.captures.clear()
+                self.outcome = outcome
+                if outcome == "raise":
+                    with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                        self.capture()
+                else:
+                    self.assertEqual(self.capture()[0], outcome == "ok")
+                self.assertEqual(len(self.captures), 1)
+                seen = self.captures[0]
+                self.assertEqual(seen["pause"], str(os.getpid()))
+                self.assertEqual(seen["trails"], "capture")
+                self.assertEqual(seen["position"], (100, 317))
+                self.assertFalse(self.pause.exists())
+                self.assertEqual(self.position, [100, 100])
+                self.wait_trails("idle")
+                self.assertIsNone(proc.poll())
+        self.assertEqual(self.warps, [(100, 317), (100, 100)] * 3)
+
+    def test_capture_never_reads_or_writes_cursor_invisibility(self):
+        queries = []
+
+        def query(args, timeout=0.35):
+            queries.append(list(args))
+            if args == ["getoption", "cursor:zoom_factor"] and self.zoomed:
+                return {"float": 2.0}
+            return self.query(args, timeout=timeout)
+
+        for known in (True, False):
+            for outcome in ("ok", "raise"):
+                for zoomed in (False, True):
+                    with self.subTest(known=known, outcome=outcome, zoomed=zoomed):
+                        self.known_cursor = known
+                        self.outcome = outcome
+                        self.zoomed = zoomed
+                        self.warps.clear()
+                        with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query):
+                            if outcome == "raise":
+                                with self.assertRaises(RuntimeError):
+                                    self.capture()
+                            else:
+                                self.assertTrue(self.capture()[0])
+                        self.assertEqual(self.cursor_writes, [])
+                        self.assertEqual(self.position, [100, 100])
+                        if zoomed:
+                            self.assertEqual(self.warps, [])
+                            self.assertEqual(self.captures[-1]["position"], (100, 100))
+        self.assertFalse(any("invisible" in " ".join(args) for args in queries))
+
+    def test_zoomed_capture_does_not_wait_or_move_cursor(self):
+        def query(args, timeout=0.35):
+            if args == ["getoption", "cursor:zoom_factor"]:
+                return {"float": 2.0}
+            return self.query(args, timeout=timeout)
+
+        with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                self.mock.patch.object(ml.time, "sleep") as sleep:
+            self.assertTrue(self.capture()[0])
+        sleep.assert_not_called()
+        self.assertEqual(self.warps, [])
+        self.assertEqual(len(self.captures), 1)
+        self.assertEqual(self.cursor_writes, [])
+
+    def test_magic_lamp_source_has_no_cursor_invisibility_writes(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertNotIn("cursor:invisible", source)
+        self.assertNotIn("invisible = ", source)
+
+    def test_termination_during_capture_restores_cursor_and_trails(self):
+        import signal
+        self.start_daemon()
+        original = signal.getsignal(signal.SIGTERM)
+        # Use the default disposition, as the standalone capture command does.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        guard = []
+        try:
+            self.outcome = "terminate"
+
+            def command(cmd, **kwargs):
+                if cmd[0] == "grim":
+                    # Never send a terminating signal unless the capture handler is active.
+                    guard.append(signal.getsignal(signal.SIGTERM) not in (
+                        signal.SIG_DFL, signal.SIG_IGN))
+                    self.assertTrue(guard[-1])
+                return self.run_command(cmd, **kwargs)
+
+            with self.mock.patch.object(ml.subprocess, "run", side_effect=command):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.capture()
+            self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(self.warps, [(100, 317), (100, 100)])
+        self.assertEqual(self.position, [100, 100])
+        self.assertFalse(self.pause.exists())
+        self.wait_trails("idle")
+
+    def test_missing_or_old_daemon_does_not_wait_or_receive_signal(self):
+        with self.mock.patch.object(ml.time, "sleep") as sleep:
+            self.known_cursor = False
+            self.assertTrue(self.capture()[0])
+            sleep.assert_not_called()
+        self.assertFalse(self.pause.exists())
+        proc = self.start_daemon("old")
+        with self.mock.patch.object(ml, "_signal_trails_daemon") as send:
+            self.assertTrue(self.capture()[0])
+            send.assert_not_called()
+        self.assertIsNone(proc.poll())
+        self.assertFalse(self.pause.exists())
+
+    def test_unresponsive_daemon_has_bounded_wait(self):
+        self.start_daemon("silent")
+        started = time.monotonic()
+        self.assertTrue(self.capture()[0])
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.30 + ml.CAPTURE_WARP_LIMIT_S)
+        self.assertFalse(self.pause.exists())
+        self.assertEqual(self.position, [100, 100])
+
+    def test_capture_waits_for_monitor_frames(self):
+        cases = (
+            ([{"focused": False, "refreshRate": 30, "x": 3000}, {"focused": True, "refreshRate": 120}],
+             2.0 / 120),
+            ([{"focused": True, "refreshRate": 144}], 2.0 / 144),
+            (None, 2.0 / 60),
+            ([{"focused": False, "refreshRate": 144, "x": 3000}, {"focused": True}], 2.0 / 60),
+            ([{"focused": True, "refreshRate": 0}], 2.0 / 60),
+        )
+        for monitors, frame_wait in cases:
+            for outcome in ("ok", "raise"):
+                with self.subTest(monitors=monitors, outcome=outcome):
+                    self.outcome = outcome
+                    now = [100.0]
+                    events = []
+
+                    if monitors is not None:
+                        monitors = [
+                            dict({"x": 0, "y": 0, "width": 1920, "height": 1080,
+                                  "scale": 1, "hardwareCursorsInUse": False}, **m)
+                            for m in monitors
+                        ]
+
+                    def query(args, timeout=0.35):
+                        if args == ["monitors"]:
+                            return monitors
+                        return self.query(args, timeout=timeout)
+
+                    def sleep(seconds):
+                        events.append(("sleep", round(seconds, 6)))
+                        now[0] += seconds
+
+                    def command(cmd, **kwargs):
+                        if cmd[:2] == ["hyprctl", "eval"]:
+                            events.append(("restore",) if ("capture",) in events else ("warp",))
+                        else:
+                            events.append(("capture",))
+                        return self.run_command(cmd, **kwargs)
+
+                    with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                            self.mock.patch.object(ml.subprocess, "run", side_effect=command), \
+                            self.mock.patch.object(ml.time, "monotonic", side_effect=lambda: now[0]), \
+                            self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                        if outcome == "raise":
+                            with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                                self.capture()
+                        else:
+                            self.assertTrue(self.capture()[0])
+                    expected = [("capture",)] if monitors is None else [
+                        ("warp",),
+                        ("sleep", round(frame_wait, 6)),
+                        ("capture",),
+                        ("restore",),
+                    ]
+                    self.assertEqual(events, expected)
+                    for flag in ("-c", "--cursor", "-cursor"):
+                        self.assertNotIn(flag, self.captures[-1]["cmd"])
+
+    def test_termination_while_waiting_for_cursor_restores_it(self):
+        import signal
+        original = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+        def sleep(_seconds):
+            self.assertNotIn(signal.getsignal(signal.SIGTERM), (signal.SIG_DFL, signal.SIG_IGN))
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        try:
+            with self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.capture()
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(self.captures, [])
+        self.assertEqual(self.warps, [(100, 317), (100, 100)])
+
+    def cursor_path_capture(self, mode, monitors, outcome="ok", cursor=None, warp_failure=None):
+        self.outcome = outcome
+        events = []
+        position = list(cursor or [100, 100])
+
+        def query(args, timeout=0.35):
+            events.append(("query", " ".join(args)))
+            if args == ["getoption", "cursor:no_hardware_cursors"]:
+                return None if mode is None else {"int": mode}
+            if args == ["monitors"]:
+                return monitors
+            if args == ["cursorpos"]:
+                return {"x": position[0], "y": position[1]}
+            if args == ["getoption", "cursor:zoom_factor"]:
+                return {"float": 1.0}
+            return self.query(args, timeout=timeout)
+
+        def sleep(seconds):
+            events.append(("sleep", round(seconds, 6)))
+
+        def command(cmd, **kwargs):
+            if cmd[:2] == ["hyprctl", "eval"]:
+                if "hl.dsp.cursor.move" in cmd[2]:
+                    import re
+                    match = re.search(r"x = ([-\d.]+), y = ([-\d.]+)", cmd[2])
+                    self.assertIsNotNone(match)
+                    position[:] = [float(match.group(1)), float(match.group(2))]
+                    events.append(("warp", position[0], position[1]))
+                    if warp_failure and len([e for e in events if e[0] == "warp"]) == 1:
+                        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+                    return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+                events.append(("invisible", cmd))
+                return self.run_command(cmd, **kwargs)
+            else:
+                events.append(("capture", position[0], position[1]))
+            return self.run_command(cmd, **kwargs)
+
+        with self.mock.patch.dict(os.environ, {"HYPRCURSOR_SIZE": "24", "XCURSOR_SIZE": "24"}), \
+                self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                self.mock.patch.object(ml.subprocess, "run", side_effect=command), \
+                self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+            if outcome == "raise":
+                with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                    self.capture()
+            else:
+                self.assertTrue(self.capture()[0])
+        return [e for e in events if e[0] != "query"], events
+
+    @staticmethod
+    def cursor_monitor(**changes):
+        monitor = {"x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1,
+                   "transform": 0, "refreshRate": 120, "focused": True,
+                   "hardwareCursorsInUse": True}
+        monitor.update(changes)
+        return monitor
+
+    def test_hardware_cursor_captures_without_hiding_or_waiting(self):
+        for mode in (0, 2):
+            with self.subTest(mode=mode):
+                actions, events = self.cursor_path_capture(mode, [self.cursor_monitor()])
+                self.assertEqual(actions, [("capture", 100, 100)])
+                self.assertNotIn(("query", "getoption cursor:invisible"), events)
+                self.assertEqual(self.cursor_writes, [])
+
+    def test_cursor_mode_detection_uses_software_path_when_unknown(self):
+        missing = self.cursor_monitor()
+        del missing["hardwareCursorsInUse"]
+        cases = (
+            (1, [self.cursor_monitor()]),
+            (0, [self.cursor_monitor(hardwareCursorsInUse=False)]),
+            (2, [self.cursor_monitor(hardwareCursorsInUse=False)]),
+            (2, [missing]),
+            (None, [self.cursor_monitor()]),
+            (3, [self.cursor_monitor()]),
+        )
+        for mode, monitors in cases:
+            with self.subTest(mode=mode, monitors=monitors):
+                actions, _ = self.cursor_path_capture(mode, monitors)
+                self.assertEqual([a[0] for a in actions], ["warp", "sleep", "capture", "warp"])
+        actions, _ = self.cursor_path_capture(2, [self.cursor_monitor(x=3000)])
+        self.assertEqual([a[0] for a in actions], ["warp", "sleep", "capture", "warp"])
+        for monitors in (None, []):
+            with self.subTest(monitors=monitors):
+                actions, _ = self.cursor_path_capture(2, monitors)
+                self.assertEqual(actions, [("capture", 100, 100)])
+                self.assertEqual(self.cursor_writes, [])
+
+    def test_software_cursor_warps_out_and_back_on_success_and_error(self):
+        monitor = self.cursor_monitor(hardwareCursorsInUse=False)
+        for outcome in ("ok", "raise"):
+            with self.subTest(outcome=outcome):
+                actions, _ = self.cursor_path_capture(1, [monitor], outcome=outcome)
+                # Left of and above the capture don't fit on the monitor; use the nearest side.
+                expected = (100, 317)
+                self.assertEqual(actions, [
+                    ("warp", *expected),
+                    ("sleep", round(2.0 / 120, 6)),
+                    ("capture", *expected),
+                    ("warp", 100, 100),
+                ])
+                self.assertEqual(self.cursor_writes, [])
+
+    def test_software_cursor_outside_region_is_left_alone(self):
+        actions, _ = self.cursor_path_capture(
+            1, [self.cursor_monitor(hardwareCursorsInUse=False)], cursor=[1500, 900])
+        self.assertEqual(actions, [("capture", 1500, 900)])
+
+    def test_warp_uses_another_monitor_or_captures_directly_when_no_room(self):
+        tiny = self.cursor_monitor(width=320, height=240, hardwareCursorsInUse=False)
+        second = self.cursor_monitor(x=320, focused=False, hardwareCursorsInUse=False)
+        actions, _ = self.cursor_path_capture(1, [tiny, second])
+        self.assertEqual(actions[0][0], "warp")
+        self.assertGreaterEqual(actions[0][1], 320)
+        self.assertEqual(actions[-1], ("warp", 100, 100))
+
+        actions, _ = self.cursor_path_capture(1, [tiny])
+        self.assertEqual(actions, [("capture", 100, 100)])
+        self.assertEqual(self.cursor_writes, [])
+
+        actions, _ = self.cursor_path_capture(
+            1, [self.cursor_monitor(hardwareCursorsInUse=False)], warp_failure=True)
+        self.assertEqual([a[0] for a in actions], ["warp", "warp", "capture"])
+        self.assertEqual(actions[1], ("warp", 100, 100))
+        self.assertEqual(self.cursor_writes, [])
+
+    def test_termination_while_cursor_is_warped_restores_position(self):
+        import signal
+        original = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+        def sleep(_seconds):
+            self.assertNotIn(signal.getsignal(signal.SIGTERM), (signal.SIG_DFL, signal.SIG_IGN))
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        try:
+            monitor = self.cursor_monitor(hardwareCursorsInUse=False)
+            queries = {
+                "cursor:no_hardware_cursors": {"int": 1},
+                "cursor:zoom_factor": {"float": 1.0},
+            }
+            def query(args, timeout=0.35):
+                if args == ["monitors"]:
+                    return [monitor]
+                if args == ["cursorpos"]:
+                    return {"x": 100, "y": 100}
+                return queries.get(args[-1])
+
+            with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                    self.mock.patch.object(ml, "_warp_cursor_for_capture", return_value=True) as warp, \
+                    self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                with self.assertRaises(SystemExit):
+                    self.capture()
+                self.assertEqual(warp.call_count, 2)
+                self.assertEqual(warp.call_args_list[-1].args[0], (100, 100))
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(self.captures, [])
+
+    def test_dynamic_cursors_override_hardware_detection(self):
+        loaded = [{"name": "dynamic-cursors"}]
+        cases = (
+            (loaded, True, "tilt", "warp"),
+            (loaded, True, "rotate", "warp"),
+            (loaded, True, "stretch", "warp"),
+            (loaded, True, "none", "capture"),
+            (loaded, False, "stretch", "capture"),
+            ([], True, "stretch", "capture"),
+            ([{"name": "hyprfocus"}], True, "stretch", "capture"),
+            (loaded, True, None, "warp"),
+        )
+        original_query = self.query
+        for plugins, enabled, mode, expected in cases:
+            with self.subTest(plugins=plugins, enabled=enabled, mode=mode):
+                def query(args, timeout=0.35):
+                    if args == ["plugin", "list"]:
+                        return plugins
+                    if args == ["getoption", "plugin:dynamic-cursors:enabled"]:
+                        return {"bool": enabled}
+                    if args == ["getoption", "plugin:dynamic-cursors:mode"]:
+                        return None if mode is None else {"str": mode}
+                    return original_query(args, timeout=timeout)
+
+                with self.mock.patch.object(self, "query", side_effect=query):
+                    actions, _ = self.cursor_path_capture(0, [self.cursor_monitor()])
+                self.assertEqual(actions[0][0], expected)
+                if expected == "warp":
+                    self.assertEqual(actions[-1], ("warp", 100, 100))
+                    self.assertEqual(self.cursor_writes, [])
+
+    def test_warp_polls_position_before_waiting_for_a_frame(self):
+        sequence = []
+        positions = [{"x": 100, "y": 100}, {"x": 101, "y": 316}]
+
+        # cursor_path_capture answers cursorpos itself, so patch the polling helper's
+        # position source through a wrapper around the warp confirmation.
+        original_wait = ml._wait_for_capture_warp
+
+        def wait(state, monitors, rect):
+            outer = ml._hyprctl_json
+
+            def delayed(args, timeout=0.35):
+                if args == ["cursorpos"] and positions:
+                    value = positions.pop(0)
+                    sequence.append("old" if value["y"] == 100 else "confirmed")
+                    return value
+                return outer(args, timeout=timeout)
+
+            with self.mock.patch.object(ml, "_hyprctl_json", side_effect=delayed):
+                result = original_wait(state, monitors, rect)
+            sequence.append(result)
+            return result
+
+        with self.mock.patch.object(ml, "_wait_for_capture_warp", side_effect=wait):
+            actions, _ = self.cursor_path_capture(
+                1, [self.cursor_monitor(hardwareCursorsInUse=False)])
+        self.assertEqual(sequence, ["old", "confirmed", True])
+        self.assertEqual(actions, [
+            ("warp", 100, 317),
+            ("sleep", 0.005),
+            ("sleep", round(2.0 / 120, 6)),
+            ("capture", 100, 317),
+            ("warp", 100, 100),
+        ])
+
+    def test_unconfirmed_warp_hits_cap_captures_and_warps_back(self):
+        for outcome in ("ok", "raise"):
+            with self.subTest(outcome=outcome):
+                self.cursor_writes.clear()
+                original_wait = ml._wait_for_capture_warp
+                clock = [time.monotonic()]
+                polls = []
+
+                def wait(state, monitors, rect):
+                    def never(args, timeout=0.35):
+                        polls.append(timeout)
+                        return {"x": 100, "y": 100}
+
+                    def sleep(seconds):
+                        clock[0] += seconds
+
+                    state["warp_deadline"] = clock[0] + ml.CAPTURE_WARP_LIMIT_S
+                    with self.mock.patch.object(ml, "_hyprctl_json", side_effect=never), \
+                            self.mock.patch.object(ml.time, "monotonic", side_effect=lambda: clock[0]), \
+                            self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                        begin = clock[0]
+                        result = original_wait(state, monitors, rect)
+                        self.assertLessEqual(clock[0] - begin, 0.100001)
+                        self.assertFalse(result)
+                        return result
+
+                with self.mock.patch.object(ml, "_wait_for_capture_warp", side_effect=wait):
+                    actions, _ = self.cursor_path_capture(
+                        1, [self.cursor_monitor(hardwareCursorsInUse=False)], outcome=outcome)
+                self.assertEqual(actions, [
+                    ("warp", 100, 317),
+                    ("capture", 100, 317),
+                    ("warp", 100, 100),
+                ])
+                self.assertEqual(self.cursor_writes, [])
+                self.assertTrue(polls)
+                self.assertTrue(all(0 < p <= 0.1 for p in polls))
+
+    def test_capture_waits_until_trails_layer_is_unmapped(self):
+        self.start_daemon()
+        layers = [
+            {"DP-1": {"levels": {"3": [{"namespace": "demiarch-cursor-trails"}]}}},
+            {"DP-1": {"levels": {"3": [{"namespace": "demiarch-bar"}]}}},
+        ]
+        events = []
+        original_query = self.query
+
+        def query(args, timeout=0.35):
+            if args == ["layers"]:
+                events.append(("layers", self.trails_reason()))
+                return layers.pop(0)
+            return original_query(args, timeout=timeout)
+
+        def command(cmd, **kwargs):
+            if cmd[0] == "grim":
+                events.append(("capture", len(layers)))
+            return self.run_command(cmd, **kwargs)
+
+        real_sleep = time.sleep
+
+        def sleep(seconds):
+            events.append(("sleep", round(seconds, 6)))
+            real_sleep(min(seconds, 0.005))
+
+        with self.mock.patch.object(self, "query", side_effect=query):
+            def monitor_query(args, timeout=0.35):
+                if args == ["getoption", "cursor:no_hardware_cursors"]:
+                    return {"int": 0}
+                if args == ["monitors"]:
+                    return [self.cursor_monitor()]
+                return self.query(args, timeout=timeout)
+
+            with self.mock.patch.object(ml, "_hyprctl_json", side_effect=monitor_query), \
+                    self.mock.patch.object(ml.subprocess, "run", side_effect=command), \
+                    self.mock.patch.object(ml.time, "sleep", side_effect=sleep):
+                self.assertTrue(self.capture()[0])
+
+        observed = [e for e in events if e[0] != "sleep" or e[1] != 0.005]
+        self.assertEqual(len(observed), 4)
+        self.assertEqual(observed[:2] + observed[3:], [
+            ("layers", "capture"),
+            ("layers", "capture"),
+            ("capture", 0),
+        ])
+        self.assertEqual(observed[2][0], "sleep")
+        self.assertGreater(observed[2][1], 0)
+        self.assertLessEqual(observed[2][1], 2.0 / 120)
+        self.assertEqual(self.cursor_writes, [])
+        self.assertFalse(self.pause.exists())
+        self.wait_trails("idle")
+
+    def test_overlay_input_region_stays_empty(self):
+        import ast
+        import types
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        tree = ast.parse(src)
+        overlay = next(n for n in tree.body
+                       if isinstance(n, ast.FunctionDef) and n.name == "_play_gtk_overlay")
+        helper = next(n for n in ast.walk(overlay)
+                      if isinstance(n, ast.FunctionDef) and n.name == "apply_click_through")
+
+        class Region:
+            def __init__(self, *args):
+                self.empty = not args
+
+        env = {"cairo": types.SimpleNamespace(Region=Region)}
+        module = ast.fix_missing_locations(ast.Module(body=[helper], type_ignores=[]))
+        exec(compile(module, MAGIC_LAMP_PATH, "exec"), env)
+        widget = self.mock.Mock()
+        env["apply_click_through"](widget)
+        env["apply_click_through"](widget, object())
+        self.assertEqual(widget.input_shape_combine_region.call_count, 2)
+        for call in widget.input_shape_combine_region.call_args_list:
+            self.assertTrue(call.args[0].empty)
+
+        for event in ("realize", "size-allocate"):
+            self.assertIn(f'win.connect("{event}", apply_click_through)', src)
+        self.assertIn("apply_click_through(win)", src)
+        assignments = [n for n in ast.walk(overlay)
+                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                       and n.func.attr in ("input_shape_combine_region", "set_input_region")]
+        self.assertEqual(len(assignments), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

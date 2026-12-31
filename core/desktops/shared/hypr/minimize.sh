@@ -521,10 +521,11 @@ wait_lamp_done() {
 # no border of its own.
 #
 # hyprbars title bars sit above at/size, and with bar_precedence_over_border the top border
-# runs above that bar. hyprctl does not report whether a given window shows one, so the
-# capture stays limited to the border around the client rect.
+# runs above that bar. Either way the outer top is the client top minus the bar and the border.
+# bar_padding is horizontal padding inside the bar, and bar_part_of_window only reserves space.
 #
 # Frame record: PAD_L,PAD_T,PAD_R,PAD_B,OUTER_ROUNDING,ROUNDING_POWER,CLIP_L,CLIP_T,CLIP_R,CLIP_B
+# Frames with a title bar append TITLE_BAR_HEIGHT,TOP_BORDER. Older ten-field records stay valid.
 # The pads are signed: a negative pad trims a part of the client rect that lies off the
 # monitor. The clips are how far the true outer rect extends past the captured one.
 saved_frames=$run_dir/minimized-frames
@@ -563,14 +564,75 @@ window_monitor_bounds() {
   return 0
 }
 
+# window_decorations ADDRESS: JSON {border?, bar_height, bar_precedence} for that window.
+# Apply the saved title-bar setting and the window rules of mode-common.lua and rules.lua.
+window_decorations() {
+  local address=$1 height enabled precedence setting mode
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}" state="${XDG_STATE_HOME:-$HOME/.local/state}"
+  height=$(hypr_option plugin:hyprbars:bar_height)
+  [[ $height =~ ^[0-9]+$ ]] || height=0
+
+  precedence=1
+  if (( height > 0 )); then
+    enabled=$(hypr_option plugin:hyprbars:enabled)
+    [[ $(hypr_option plugin:hyprbars:bar_precedence_over_border) == 0 ]] && precedence=0
+    setting=floating mode=''
+    if [[ -r $cfg/demiarch/hyprbars ]]; then
+      setting=''; read -r setting _ < "$cfg/demiarch/hyprbars" || true
+    fi
+    if [[ -r $state/demiarch/desktop-mode ]]; then
+      read -r mode _ < "$state/demiarch/desktop-mode" || true
+    fi
+    case $setting in both|tiling|floating|never) ;; *) setting=floating ;; esac
+    [[ $mode == standard ]] && mode=floating
+    case $mode in
+      tiling|floating) ;;
+      *)
+        case $(readlink "$HOME/.config/hypr/mode.lua" 2>/dev/null) in
+          */tiling/*) mode=tiling ;;
+          *) mode=floating ;;
+        esac ;;
+    esac
+    if [[ $enabled == 0 || ( $setting != both && $setting != "$mode" ) ]]; then
+      height=0
+    fi
+  fi
+
+  jq -c --arg a "$address" --argjson h "$height" --argjson p "$precedence" '
+    ([.[] | select(.address == $a)][0] // {}) as $c
+    | [($c.tags // [])[] | rtrimstr("*")] as $tags
+    | ($c.class // "") as $cls
+    | (if ($tags | index("game")) != null or ($tags | index("demiarch-minimized")) != null
+         or ($c.title // "") == "Picture-in-Picture"
+         or ($cls | test("^(org.demiarch.screensaver|demiarch-screensaver)$"))
+         or ($cls | test("^org[.]demiarch[.]panel([.].+)?$"))
+       then 0 else $h end) as $bar
+    | {bar_height: $bar, bar_precedence: ($p == 1)}
+      + (if ($cls | test("^org[.]demiarch[.]panel([.][a-z0-9_-]+)?$")) then {border: 0} else {} end)
+    ' <<< "$clients" 2>/dev/null
+  return 0
+}
+
+# border_frame contains decorated_frame, the pure rectangle math. Every coordinate is a
+# logical pixel, as hyprctl and grim use.
+
 # border_frame ADDRESS RECT: the frame record for that window, or empty for a plain capture.
 border_frame() {
   local address=$1 rect=$2 border rounding power extra=0 count i size natural=1 bounds
+  local decor bar=0 precedence=1 effective_border
   magic_lamp_borders_enabled || return 0
   # Fullscreen windows are drawn square and without borders.
   [[ $(fullscreen_mode "$address") == 2 ]] && return 0
   border=$(hypr_option general:border_size)
   [[ $border =~ ^[0-9]+$ ]] || return 0
+  decor=$(window_decorations "$address")
+  if [[ -n $decor ]]; then
+    effective_border=$(jq -r '.border // empty' <<< "$decor" 2>/dev/null)
+    [[ $effective_border =~ ^[0-9]+$ ]] && border=$effective_border
+    bar=$(jq -r '.bar_height // 0' <<< "$decor" 2>/dev/null)
+    [[ $bar =~ ^[0-9]+$ ]] || bar=0
+    [[ $(jq -r '.bar_precedence' <<< "$decor" 2>/dev/null) == false ]] && precedence=0
+  fi
   bounds=$(window_monitor_bounds "$address")
   [[ $bounds =~ ^-?[0-9]+\ -?[0-9]+\ [0-9]+\ [0-9]+$ ]] || return 0
   rounding=$(hypr_option decoration:rounding)
@@ -592,30 +654,43 @@ border_frame() {
     natural=$(hypr_option plugin:borders-plus-plus:natural_rounding)
     [[ $natural == 0 ]] || natural=1
   fi
-  (( border + extra > 0 || rounding > 0 )) || return 0
+  (( border + extra > 0 || rounding > 0 || bar > 0 )) || return 0
   jq -rn --arg rect "$rect" --arg mon "$bounds" --argjson b "$border" --argjson e "$extra" \
-    --argjson r "$rounding" --argjson p "$power" --argjson n "$natural" '
+    --argjson r "$rounding" --argjson p "$power" --argjson n "$natural" \
+    --argjson bar "$bar" --argjson precedence "$precedence" '
+    def decorated_frame($rect; $mon; $t; $bar; $fullscreen):
+      ($rect | split(",") | map(tonumber | round)) as [$x, $y, $w, $h]
+      | ($mon | split(" ") | map(tonumber)) as [$mx, $my, $mw, $mh]
+      | (if $fullscreen then 0 else ([$t, 0] | max) end) as $bt
+      | (if $fullscreen then 0 else ([$bar, 0] | max) end) as $bh
+      | ($x - $bt) as $ox0 | ($y - $bt - $bh) as $oy0
+      | ($x + $w + $bt) as $ox1 | ($y + $h + $bt) as $oy1
+      | ([$ox0, $mx] | max) as $cx0 | ([$oy0, $my] | max) as $cy0
+      | ([$ox1, $mx + $mw] | min) as $cx1 | ([$oy1, $my + $mh] | min) as $cy1
+      | if $cx1 <= $cx0 or $cy1 <= $cy0 then empty else
+        {pads: [$x - $cx0, $y - $cy0, $cx1 - ($x + $w), $cy1 - ($y + $h)],
+         clips: [$cx0 - $ox0, $cy0 - $oy0, $ox1 - $cx1, $oy1 - $cy1]}
+        end;
     def r2: (. * 100 | round) / 100;
-    ($rect | split(",") | map(tonumber | round)) as [$x, $y, $w, $h]
-    | ($mon | split(" ") | map(tonumber)) as [$mx, $my, $mw, $mh]
-    | ($b + $e) as $t
+    ($b + $e) as $t
     | ([$p, 1] | max | [., 10] | min) as $pw
     | ($r * $pw / 2) as $base
     | (if $r <= 0 then 0
        elif $e > 0 and $n == 1 then $base + $b
        elif $e > 0 then $base + $t
        else $base + $b - ($b * (1.41421356 - 1) * ([2 - $pw, 0] | max)) end) as $outer
-    | ($x - $t) as $ox0 | ($y - $t) as $oy0 | ($x + $w + $t) as $ox1 | ($y + $h + $t) as $oy1
-    | ([$ox0, $mx] | max) as $cx0 | ([$oy0, $my] | max) as $cy0
-    | ([$ox1, $mx + $mw] | min) as $cx1 | ([$oy1, $my + $mh] | min) as $cy1
-    | if $cx1 <= $cx0 or $cy1 <= $cy0 then empty else
-      [$x - $cx0, $y - $cy0, $cx1 - ($x + $w), $cy1 - ($y + $h), ($outer | r2), ($pw | r2),
-       $cx0 - $ox0, $cy0 - $oy0, $ox1 - $cx1, $oy1 - $cy1] | map(tostring) | join(",")
-      end' 2>/dev/null
+    | decorated_frame($rect; $mon; $t; $bar; false)
+    | . as $d
+    | ($d.pads + [($outer | r2), ($pw | r2)] + $d.clips)
+      + (if $bar > 0 then
+           [$bar, (if $precedence == 1 then ([$t - $d.clips[1], 0] | max) else 0 end)]
+         else [] end)
+    | map(tostring) | join(",")
+    ' 2>/dev/null
   return 0
 }
 
-FRAME_RE='^-?[0-9]+,-?[0-9]+,-?[0-9]+,-?[0-9]+,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+,[0-9]+,[0-9]+,[0-9]+$'
+FRAME_RE='^-?[0-9]+,-?[0-9]+,-?[0-9]+,-?[0-9]+,[0-9]+(\.[0-9]+)?,[0-9]+(\.[0-9]+)?,[0-9]+,[0-9]+,[0-9]+,[0-9]+(,[0-9]+,[0-9]+)?$'
 
 # frame_rect RECT FRAME: RECT expanded by the frame's pads.
 frame_rect() {
@@ -637,6 +712,8 @@ frame_args() {
   [[ $frame =~ $FRAME_RE ]] || return 0
   IFS=, read -r -a f <<< "$frame"
   # Border pads let magic-lamp.py keep the captured border width on screen (#558).
+  # The title bar is content, not part of the top border.
+  (( ${#f[@]} > 10 )) && f[1]=${f[11]}
   if [[ ${f[0]},${f[1]},${f[2]},${f[3]} != 0,0,0,0 ]]; then
     frame_flags=(--border-pads "${f[0]},${f[1]},${f[2]},${f[3]}")
   fi
@@ -696,9 +773,15 @@ minimize() {
     ws_id=$(window_workspace_id "$address")
     frame=$(border_frame "$address" "$rect")
     lamp_rect=$(frame_rect "$rect" "$frame")
+    local -a capture_flags=()
+    if [[ $frame =~ $FRAME_RE ]]; then
+      local -a captured_frame=()
+      IFS=, read -r -a captured_frame <<< "$frame"
+      (( ${#captured_frame[@]} > 10 )) && capture_flags=(--title-bar-height "${captured_frame[10]}")
+    fi
     # Capture before hiding. A failed capture (missing grim, timeout, error) exits non-zero,
     # and the overlay is then skipped entirely: plain minimize, no extra delay.
-    if run_lamp 2.5 "$lamp" capture "$address" --rect "$lamp_rect" >/dev/null 2>>"$lamp_log"; then
+    if run_lamp 2.5 "$lamp" capture "$address" --rect "$lamp_rect" "${capture_flags[@]}" >/dev/null 2>>"$lamp_log"; then
       captured=1
       [[ $frame =~ $FRAME_RE ]] && remember "$saved_frames" "$address" "$frame"
     fi

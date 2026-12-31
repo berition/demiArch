@@ -234,6 +234,7 @@ class CaptureCommandTests(unittest.TestCase):
     def run_capture(self, sequence, output=None, *, force=True, rect="100,80,1100,700"):
         args = mock.Mock(
             address="0x5ea3",
+            title_bar_height=0,
             rect=rect,
             output=output,
             force=force,

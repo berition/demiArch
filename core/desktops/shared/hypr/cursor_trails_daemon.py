@@ -51,6 +51,43 @@ def runtime_files(environ=None):
             os.path.join(runtime, "demiarch-cursor-trails.json"))
 
 
+CAPTURE_PAUSE_SIGNAL = getattr(signal, "SIGRTMIN", None)
+
+
+def capture_pause_path(environ=None):
+    files = runtime_files(environ)
+    if not files:
+        return None
+    return os.path.join(os.path.dirname(files[0]), "demiarch-cursor-trails.capture-pause")
+
+
+def _is_magic_lamp(pid):
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            args = fh.read().split(b"\0")
+        return any(os.path.basename(arg) == b"magic-lamp.py" for arg in args)
+    except OSError:
+        return False
+
+
+def capture_pause_active(environ=None):
+    """True while magic-lamp.py holds a capture pause (it writes its PID to the pause file).
+
+    A pause left by a capture that died is ignored, so the trails always come back.
+    """
+    path = capture_pause_path(environ)
+    if not path:
+        return False
+    try:
+        with open(path, encoding="ascii") as fh:
+            pid = int(fh.read(32).strip())
+    except (OSError, ValueError, UnicodeError):
+        return False
+    return _is_magic_lamp(pid)
+
+
 def _read_runtime(path):
     try:
         value = ct._optional_json(path)
@@ -770,6 +807,9 @@ class Controller:
         return pause_reason(self.monitors, self.clients, self.active,
                             self.position, self.rect_of)
 
+    def capture_paused(self):
+        return capture_pause_active(self.env)
+
     def state(self):
         active = bool(self.simulation["items"]) and self.reason == "active"
         return {"active": active, "reason": self.reason,
@@ -802,6 +842,9 @@ class Controller:
             self.ended = True
             self.pause("reduced-effects" if reduced_enabled(self.env) else "disabled")
             return None
+        if self.capture_paused():
+            self.pause("capture")
+            return 0.2
         if self.reason == "ipc-error":
             return self.refresh(initial=True)
         return self.refresh(initial=changed)
@@ -810,6 +853,10 @@ class Controller:
         """Apply a compositor, settings or hotplug change."""
         if self.ended:
             return None
+        if self.capture_paused():
+            if self.reason != "capture":
+                self.pause("capture")
+            return 0.2
         previous = self.reason
         try:
             monitors, clients, active = self.ipc.snapshot()
@@ -854,6 +901,12 @@ class Controller:
         if self.ended:
             return None
         now = self.clock()
+        if self.capture_paused():
+            if self.reason != "capture":
+                self.pause("capture")
+            return 0.2
+        if self.reason == "capture":
+            return self.refresh(initial=True)
         # An artificially repeated callback must not exceed the frame-rate cap.
         interval = 1.0 / self.fps()
         if self.simulation["items"] and now - self.last_frame < interval - 0.000001:
@@ -920,6 +973,8 @@ class Controller:
     def next_delay(self):
         if self.ended:
             return None
+        if self.reason == "capture":
+            return 0.2
         if self.reason == "ipc-error":
             return 1.0
         if self.reason not in ("idle", "active"):
@@ -1396,6 +1451,30 @@ class Service:
         self.published = None
         self.closed = False
         self.files = runtime_files(self.env)
+        self.capture_idle = 0
+        self.capture_handler = False
+        self.previous_capture_handler = None
+
+    def capture_changed(self):
+        self.capture_idle = 0
+
+        def apply():
+            controller = self.controller
+            if controller.ended:
+                return
+            paused = controller.capture_paused()
+            if paused and controller.reason != "capture":
+                controller.pause("capture")
+                if isinstance(self.view, OverlayView):
+                    display = self.dg.Gdk.Display.get_default()
+                    if display is not None:
+                        display.flush()
+                self.schedule(0.2)
+            elif not paused and controller.reason == "capture":
+                self.schedule(controller.refresh(initial=True))
+
+        self._guard(apply)
+        return False
 
     def publish(self):
         state = self.controller.state()
@@ -1537,6 +1616,16 @@ class Service:
             signal_add(GLib.PRIORITY_DEFAULT, sig, on_signal)
         signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: on_signal(True))
         signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, lambda: on_signal(False))
+        if CAPTURE_PAUSE_SIGNAL is not None:
+            # GLib's Unix signal sources do not support real-time signals.
+            def on_capture_signal(_signum, _frame):
+                if not self.closed and not self.capture_idle:
+                    self.capture_idle = GLib.idle_add(
+                        self.capture_changed, priority=GLib.PRIORITY_DEFAULT)
+
+            self.previous_capture_handler = signal.signal(
+                CAPTURE_PAUSE_SIGNAL, on_capture_signal)
+            self.capture_handler = True
 
         display = self.dg.Gdk.Display.get_default()
         if display is not None:
@@ -1571,11 +1660,17 @@ class Service:
         if self.closed:
             return
         self.closed = True
-        for source in (self.timer, self.event_timer, *self.sources):
+        if self.capture_handler:
+            previous = self.previous_capture_handler
+            with contextlib.suppress(Exception):
+                signal.signal(CAPTURE_PAUSE_SIGNAL,
+                              signal.SIG_DFL if previous is None else previous)
+            self.capture_handler = False
+        for source in (self.timer, self.event_timer, self.capture_idle, *self.sources):
             if source:
                 with contextlib.suppress(Exception):
                     self.GLib.source_remove(source)
-        self.timer = self.event_timer = 0
+        self.timer = self.event_timer = self.capture_idle = 0
         self.sources = []
         if self.watcher:
             self.watcher.close()

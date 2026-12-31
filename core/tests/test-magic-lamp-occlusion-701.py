@@ -136,7 +136,7 @@ class CapturePathTests(unittest.TestCase):
             client("0xc", 740, 420, focus=1),
         ]
         args = mock.Mock(address="0xa", rect="300,180,800,560", output=None,
-                         force=True, dry_run=False, json=False)
+                         force=True, dry_run=False, json=False, title_bar_height=0)
         with mock.patch.object(ml, "load_config", return_value={"enabled": True}), \
              mock.patch.object(ml, "_hyprctl_json", return_value=clients), \
              mock.patch.object(ml, "capture_window_frame") as capture, \
@@ -159,7 +159,7 @@ class CapturePathTests(unittest.TestCase):
             client("0xa", 300, 180, focus=1),
         ]
         args = mock.Mock(address="0xa", rect="300,180,800,560", output=None,
-                         force=True, dry_run=False, json=False)
+                         force=True, dry_run=False, json=False, title_bar_height=0)
         with mock.patch.object(ml, "load_config", return_value={"enabled": True, "capture_timeout_ms": 1000}), \
              mock.patch.object(ml, "_hyprctl_json", return_value=clients), \
              mock.patch.object(ml, "capture_window_frame", return_value=(True, "/tmp/frame.png", "grim")) as capture, \
