@@ -17,8 +17,8 @@ All of them are ordinary browser settings. To change one, open Brave Origin's se
 - **Startup:** Brave opens a new tab when it starts, instead of restoring the previous session.
 - **New tabs:** if you set a custom page under Appearance in Brave Origin, a new tab opens
   that page. If you haven't, it opens Brave Origin's own new tab page.
-- **Known limit:** the themed new tab page uses port 8741, so when two people are logged in at
-  once, only the first person's new tab server can start.
+- **Known limit:** every account's themed new tab page uses the same local port, so when two
+  people are logged in at once, only the first person's new tab server can start.
 
 ## What happens after an update
 
