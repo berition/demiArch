@@ -584,13 +584,18 @@ class RuntimePlacementTests(unittest.TestCase):
             self.assertEqual(launcher["set_layer"], "top")
             self.assertEqual(launcher["set_exclusive_zone"], -1)
         rules = read("rules.lua")
-        # The floating backdrop has a compositor fade only: no blur and no compositor dim.
-        self.assertNotIn("demiarch-floating-popup-backdrop", rules)
+        # The floating backdrop fades in GTK only: no blur and no compositor dim.
         fade = rules[rules.index('name = "popup-backdrop-fade"'):]
         fade = fade[:fade.index("})")]
-        self.assertIn('animation = "fade"', fade)
+        self.assertIn('namespace = "^demiarch-floating-popup-backdrop$"', fade)
+        self.assertIn("no_anim = true", fade)
+        self.assertNotIn("animation =", fade)
         self.assertNotIn("blur", fade)
         self.assertNotIn("dim_around", fade)
+        menus = rules[rules.index('name = "tray-menu-backdrop-fade"'):]
+        menus = menus[:menus.index("})")]
+        self.assertIn('namespace = "^demiarch-(tray-menu|menu)-backdrop$"', menus)
+        self.assertIn('animation = "fade"', menus)
 
     def test_auto_hide_placement_reserves_bar_height(self):
         from unittest import mock

@@ -1202,6 +1202,8 @@ class _PanelBackdrop:
     def __init__(self, on_click, floating=False, source=None, placer=None, owner=None):
         self.on_click = on_click
         self.windows = []
+        self._owner = owner if floating else None
+        self._dim_window = None
         LayerShell = _layer_shell()
         display = Gdk.Display.get_default()
         if LayerShell is None or display is None or not LayerShell.is_supported():
@@ -1218,7 +1220,7 @@ class _PanelBackdrop:
                 window.set_visual(visual)
             LayerShell.init_for_window(window)
             if floating:
-                # Below floating windows. No layer rule: the wallpaper is not dimmed or blurred.
+                # Below floating windows. GTK draws and fades the dim without compositor blur.
                 LayerShell.set_namespace(window, FLOATING_BACKDROP_NAMESPACE)
                 LayerShell.set_layer(window, LayerShell.Layer.BOTTOM)
                 # 0 respects the bars' reserved areas. Auto-hide bars reserve nothing.
@@ -1242,6 +1244,9 @@ class _PanelBackdrop:
             window.add(area)
             if floating and same_popup_monitor(monitor, dim_monitor):
                 area.connect("draw", lambda _area, cr: draw_popup_dim(cr, dim_color))
+                if owner is not None:
+                    self._dim_window = window
+                    owner._popup_dim_window = window
             window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
             window.connect("button-press-event", self._clicked)
             window.connect("delete-event", lambda *_: True)
@@ -1256,6 +1261,11 @@ class _PanelBackdrop:
         return True
 
     def show(self):
+        if self._dim_window is not None:
+            anim = getattr(self._owner, "_popup_opacity_anim", None)
+            if isinstance(anim, PopupOpacityAnimation):
+                anim.add_target(self._dim_window)
+                self._dim_window.set_opacity(anim.value)
         for window in self.windows:
             window.show_all()
 
@@ -1264,6 +1274,13 @@ class _PanelBackdrop:
             window.hide()
 
     def destroy(self):
+        if self._dim_window is not None:
+            anim = getattr(self._owner, "_popup_opacity_anim", None)
+            if isinstance(anim, PopupOpacityAnimation) and self._dim_window in anim.targets:
+                anim.targets.remove(self._dim_window)
+            if getattr(self._owner, "_popup_dim_window", None) is self._dim_window:
+                self._owner._popup_dim_window = None
+            self._dim_window = None
         for window in self.windows:
             window.destroy()
         self.windows = []
@@ -1847,7 +1864,11 @@ def start_popup_close_animation(window, on_done):
         current = float(window.get_opacity())
     except Exception:
         current = 1.0
-    anim = PopupOpacityAnimation([window])
+    targets = [window]
+    dim = getattr(window, "_popup_dim_window", None)
+    if dim is not None:
+        targets.append(dim)
+    anim = PopupOpacityAnimation(targets)
     window._popup_opacity_anim = anim
     anim.start(current, 0.0, POPUP_CLOSE_ANIM_MS, on_done=on_done)
     return anim

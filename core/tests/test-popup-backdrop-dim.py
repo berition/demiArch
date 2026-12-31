@@ -430,6 +430,77 @@ class PopupDimTests(unittest.TestCase):
             pump()
             self.assertIsNone(panel._backdrop, "cancelled calendar showed a backdrop")
 
+    def test_dim_follows_popup_open_and_close_animation(self):
+        from contextlib import ExitStack
+        dg.init()
+        cp = load("calendar_panel_dim_fade", "calendar-panel.py")
+        for kind in ("corner", "calendar"):
+            for enabled in (True, False):
+                with self.subTest(kind=kind, popup_anim=enabled), ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(dg, "_layer_shell", return_value=LayerShell()))
+                    stack.enter_context(mock.patch.object(Gtk, "main_quit"))
+                    stack.enter_context(mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test-dim"}))
+                    stack.enter_context(mock.patch.object(dg, "_popup_anim_enabled_cache", enabled))
+                    write_json(BAR_CONFIG, {"popup_anim": enabled})
+                    if kind == "corner":
+                        panel = dg.CornerPanelWindow("Dim fade", width=440, height=320,
+                                                     anchor="southeast", app_id="sound")
+                        win = panel
+                    else:
+                        panel = cp.CalendarPanel(dg, Gtk, __import__("gi").repository.GLib, Gdk)
+                        win = panel.win
+                    destroyed = []
+                    win.connect("destroy", lambda *_: destroyed.append(True))
+                    try:
+                        placer = panel._placer
+                        placer.schedule = lambda initial=False: None
+                        placer._active = True
+                        placer._hidden_for_placement = True
+                        panel.show_all() if kind == "corner" else panel.show()
+                        placer._reveal_window(force=True)
+                        backdrop = panel._backdrop
+                        self.assertIsNotNone(backdrop)
+                        if not enabled:
+                            self.assertIsNone(getattr(win, "_popup_opacity_anim", None))
+                            self.assertTrue(all(w.get_opacity() == 1.0 for w in backdrop.windows))
+                            self.assertEqual(win.get_opacity(), 1.0)
+                            self.assertFalse(panel._on_delete_event())
+                            win.destroy()
+                            self.assertEqual(backdrop.windows, [])
+                            continue
+
+                        dim = win._popup_dim_window
+                        self.assertIn(dim, backdrop.windows)
+                        opening = win._popup_opacity_anim
+                        self.assertEqual(opening.targets, [win, dim])
+                        self.assertEqual(dim.get_opacity(), 0.0)
+                        opening._apply(0.4)
+                        self.assertAlmostEqual(win.get_opacity(), 0.4, places=2)
+                        self.assertAlmostEqual(dim.get_opacity(), 0.4, places=2)
+
+                        # Closing midway starts both surfaces at the same opacity.
+                        self.assertTrue(panel._on_delete_event())
+                        closing = win._popup_opacity_anim
+                        self.assertIsNot(closing, opening)
+                        self.assertEqual(closing.targets, [win, dim])
+                        self.assertAlmostEqual(dim.get_opacity(), 0.4, places=2)
+                        closing._apply(0.2)
+                        self.assertAlmostEqual(win.get_opacity(), 0.2, places=2)
+                        self.assertAlmostEqual(dim.get_opacity(), 0.2, places=2)
+                        self.assertTrue(all(w.get_visible() for w in backdrop.windows))
+                        closing._started_at -= 1.0
+                        closing._tick()
+                        self.assertTrue(destroyed)
+                        self.assertEqual(backdrop.windows, [])
+                        self.assertNotIn(dim, closing.targets)
+                    finally:
+                        if not destroyed:
+                            if kind == "calendar":
+                                panel.shutdown()
+                            else:
+                                win.destroy()
+                        pump()
+
     def test_tray_backdrop_uses_same_tint_and_setting(self):
         import ast
         bar = load("demiarch_bar_dim_test", "demiarch-bar.py")

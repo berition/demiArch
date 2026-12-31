@@ -474,11 +474,16 @@ hl.window_rule({
 -- ── Layers (bar, launcher, notifications) ─────────────────────────────────────────────────
 hl.layer_rule({ name = "bar-panel-backdrop-dim", match = { namespace = "^demiarch-bar-panel-backdrop$" }, dim_around = true, blur = true })
 hl.layer_rule({ name = "menu-backdrop-dim", match = { namespace = "^demiarch-menu-backdrop$" }, dim_around = true, blur = true })
--- Bar and tray popup backdrops draw their own theme-aware tint. Hyprland fades these
--- surfaces in and out on map and unmap without delaying the popup.
+-- Corner popup and calendar dim fade in GTK together with their popup (#697).
 hl.layer_rule({
   name = "popup-backdrop-fade",
-  match = { namespace = "^demiarch-(floating-popup|tray-menu|menu)-backdrop$" },
+  match = { namespace = "^demiarch-floating-popup-backdrop$" },
+  no_anim = true,
+})
+-- Tray and menu backdrops retain the compositor fade.
+hl.layer_rule({
+  name = "tray-menu-backdrop-fade",
+  match = { namespace = "^demiarch-(tray-menu|menu)-backdrop$" },
   animation = "fade",
 })
 hl.layer_rule({ name = "menu-blur", match = { namespace = "^demiarch-menu$" }, blur = true, ignore_alpha = 0.3 })
