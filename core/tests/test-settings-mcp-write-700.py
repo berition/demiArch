@@ -366,6 +366,21 @@ def main():
                 undone = client.call("set_setting", parse_undo(res["undo"]))
                 check("stdio undo restores the value", undone.get("new_value") == 44, undone)
             res = client.call("set_setting", {
+                "key": "bar/bar_height", "value": 46, "expect": 40})
+            check("stdio set_setting refuses a stale expected value",
+                  "error" in res and client.call("get_setting", {"key": "bar/bar_height"}).get("value") == 44,
+                  res)
+            res = client.call("set_setting", {
+                "key": "bar/bar_height", "value": 46, "expect": 44})
+            check("stdio set_setting applies when expected value matches",
+                  res.get("new_value") == 46, res)
+            res = client.call("set_setting", {
+                "key": "bar/bar_height", "value": 44, "expect": 46})
+            check("stdio conditional undo restores the value", res.get("new_value") == 44, res)
+            writer = adapters.Writer()
+            res = writer.set_setting("bar/bar_height", 46, expect=True)
+            check("expected boolean is not coerced to a number", "error" in res, res)
+            res = client.call("set_setting", {
                 "key": "decoration:shadow:offset", "value": [2, 3], "preview": True})
             check("stdio preview accepts vec2", res.get("preview") is True, res)
         finally:

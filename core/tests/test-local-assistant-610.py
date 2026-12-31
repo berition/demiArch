@@ -296,7 +296,7 @@ class RetrievalTests(Base):
         self.assertEqual(assistant.search(chunks, "zebra")[0]["source"], "docs/sample.md")
         self.assertEqual(assistant.search(chunks, "the and"), [])
 
-    def test_keybind_is_gated(self):
+    def test_keybind_is_always_present(self):
         lua = shutil.which("lua") or shutil.which("lua5.4")
         self.assertIsNotNone(lua, "lua is required")
         script = r'''
@@ -319,7 +319,8 @@ end
             self.assertEqual(result.returncode, 0, result.stderr)
             return [line for line in result.stdout.splitlines() if line]
 
-        self.assertEqual(run(), [])
+        initial = run()
+        self.assertEqual(len(initial), 1)
         self.enable()
         bound = run()
         self.assertEqual(len(bound), 1)
@@ -328,18 +329,19 @@ end
         (cfg / "binds.lua").symlink_to(HYPR / "binds.lua")
         # Resolve the command without opening a window.
         command = bound[0].split("\t", 1)[1]
-        dry = subprocess.run(["/bin/sh", "-c", command.replace("python3 -B", "printf '%s\\n'", 1)],
+        dry = subprocess.run(["/bin/sh", "-c", command.replace("bash ", "printf '%s\\n' ", 1)],
                              capture_output=True, text=True, timeout=5)
         self.assertEqual(dry.returncode, 0, dry.stderr)
-        self.assertEqual(dry.stdout.strip(), str(HYPR / "assistant.py"))
+        self.assertEqual(dry.stdout.strip(), str(HYPR / "assistant-launch.sh"))
+        self.assertEqual(initial, bound)
         assistant.flag_path().unlink()
-        self.assertEqual(run(), [])
+        self.assertEqual(run(), bound)
 
     def test_both_cheatsheets(self):
         for mode in ("floating", "tiling"):
             text = (CORE / "desktops" / mode / "cheatsheet.txt").read_text()
             self.assertEqual(text.count("Super + Shift + Space"), 1, mode)
-            self.assertIn("open the local AI assistant (when turned on)", text)
+            self.assertIn("open the local AI assistant, or show how to turn it on", text)
         self.assertIn("test-local-assistant-610", (CORE / "tests" / "run-all.sh").read_text().split())
 
 
@@ -472,7 +474,7 @@ class WindowTests(Base):
         c = self.open(server.port)
         self.assertIn("not set up", c.notice_text.get_text())
         self.assertTrue(c.download.get_visible())
-        self.assertFalse(c.send_button.get_sensitive())
+        self.assertTrue(c.send_button.get_sensitive())
         self.assertNotIn("/api/pull", server.paths())
 
         server.hold_pull = True
