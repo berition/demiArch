@@ -162,6 +162,24 @@ class CachedFrameValidationTests(unittest.TestCase):
             "source_size_changed",
         )
 
+    def test_tiled_and_maximized_hidden_resize_allowed_when_source_matches(self):
+        src = ml.Rect(94, 74, 1112, 712)
+        # minimize.sh floats tiled windows and un-maximizes maximized windows while hidden,
+        # so live_state's rect differs from window_rect even though source_rect still matches.
+        tiled_meta = dict(self._meta(cls="vesktop"), floating=False, fullscreen=0)
+        self.assertIsNone(
+            ml.validate_cached_frame(tiled_meta, src, state(cls="vesktop", w=800, h=600))
+        )
+        max_meta = dict(self._meta(cls="spotify"), floating=True, fullscreen=1)
+        self.assertIsNone(
+            ml.validate_cached_frame(max_meta, src, state(cls="spotify", w=800, h=600))
+        )
+        # A genuine source_rect mismatch is still rejected for tiled/maximized windows.
+        self.assertEqual(
+            ml.validate_cached_frame(tiled_meta, ml.Rect(94, 74, 812, 612), state(cls="vesktop", w=800, h=600)),
+            "source_size_changed",
+        )
+
     def test_meta_roundtrip_and_clear_cache_removes_sidecar(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(ml, "frames_cache_dir", return_value=tmp):

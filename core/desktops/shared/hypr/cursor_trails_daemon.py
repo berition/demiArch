@@ -1047,12 +1047,12 @@ class OverlayView:
         layer.init_for_window(win)
         layer.set_layer(win, layer.Layer.OVERLAY)
         layer.set_namespace(win, NAMESPACE)
-        layer.set_exclusive_zone(win, 0)
+        layer.set_exclusive_zone(win, -1)
         layer.set_keyboard_mode(win, layer.KeyboardMode.NONE)
         layer.set_monitor(win, gdk_monitor)
         for edge in (layer.Edge.TOP, layer.Edge.BOTTOM, layer.Edge.LEFT, layer.Edge.RIGHT):
             layer.set_anchor(win, edge, True)
-        win.set_default_size(work[2], work[3])
+        win.set_default_size(full[2], full[3])
 
         record = {"window": win, "full": full, "work": work, "items": [],
                   "id": monitor.get("id")}
@@ -1071,13 +1071,13 @@ class OverlayView:
         return record
 
     def _origin(self, record):
-        # Exclusive zone 0 reserves no space and places the surface in the usable area.
+        # Exclusive zone -1 ignores bar exclusive zones and spans the full output.
         win = record["window"]
         full, work = record["full"], record["work"]
         size = (win.get_allocated_width(), win.get_allocated_height())
-        if size == (full[2], full[3]):
-            return full
-        return work
+        if size == (work[2], work[3]) and work != full:
+            return work
+        return full
 
     def _sprite(self, item, preset):
         cairo = self.cairo
