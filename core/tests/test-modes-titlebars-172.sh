@@ -203,25 +203,90 @@ tb_reject_invalid() {
 }
 check "titlebars.sh set rejects invalid values" tb_reject_invalid
 
-tb_menu_works() {
+tb_settings_window_works() {
   : > "$tb_log"
+  local real_py
+  real_py=$(command -v python3) || return 1
+  cat > "$tb_bin/python3" <<'MOCK'
+#!/usr/bin/env bash
+if [ -n "$DEMIARCH_ROFI_ANCHOR" ]; then
+  echo "unexpected corner anchor" >> "$TB_WORK/tb-redirect.log"
+  exit 1
+fi
+printf '%s\n' "$*" >> "$TB_WORK/tb-redirect.log"
+MOCK
+  chmod +x "$tb_bin/python3"
   cat > "$work/mock-menu" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$WORK_DIR/menu-args"
 cat > "$WORK_DIR/menu-rows"
-printf 'both\n'
 MOCK
   chmod +x "$work/mock-menu"
-  WORK_DIR="$work" DEMIARCH_MENU_BIN="$work/mock-menu" run_tb --anchor northwest >/dev/null
-  grep -q -- "--menu-id titlebars --title Title bars --subtitle never --anchor northwest" "$work/menu-args" \
-    && grep -q $'^floating\t' "$work/menu-rows" \
-    && grep -q $'^tiling\t' "$work/menu-rows" \
-    && grep -q $'^both\t' "$work/menu-rows" \
-    && grep -q $'^never\t.*\tcurrent$' "$work/menu-rows" \
-    && [[ $(run_tb current) == both ]] \
+
+  # Every way of opening Title bars goes to that setting on the Windows page.
+  local expected="$repo/desktops/shared/hypr/settings-window.py windows --setting windows/title-bars"
+  local result=0
+  : > "$work/tb-redirect.log"
+  TB_WORK="$work" DEMIARCH_ROFI_ANCHOR=northwest DEMIARCH_MENU_BIN="$work/mock-menu" WORK_DIR="$work" \
+    redirect_tb || result=1
+  rm -f "$tb_bin/python3"
+  (( result == 0 )) || return 1
+  [[ $(wc -l < "$work/tb-redirect.log") == 3 ]] || return 1
+  ! grep -vxF "$expected" "$work/tb-redirect.log" >/dev/null || return 1
+  [[ ! -e $work/menu-args ]] || return 1
+  # Opening Settings leaves the saved choice alone.
+  [[ $(run_tb current) == never && ! -s $tb_log ]] || return 1
+
+  # The destination is a real search entry, and the Windows page offers all four choices
+  # with the current one selected. Saving through that page updates the same file and reloads.
+  PATH="$tb_bin:$PATH" HOME="$tb_home" XDG_CONFIG_HOME="$tb_home/.config" \
+    XDG_RUNTIME_DIR="$tb_run" HYPRLAND_INSTANCE_SIGNATURE=test TB_LOG="$tb_log" \
+    PYTHONDONTWRITEBYTECODE=1 "$real_py" - "$repo/desktops/shared/hypr" <<'PY' || return 1
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+hypr = sys.argv[1]
+def load(name):
+    path = os.path.join(hypr, name)
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_")[:-3] + "_test", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    loader.exec_module(mod)
+    return mod
+
+sw = load("settings-window.py")
+search = load("settings_search.py")
+entry = search.resolve(search.build_index(sw), "windows/title-bars")
+assert entry and entry["page"] == "windows" and entry["widget"] == "title-bars", entry
+assert sw.page_for_id("windows") == "windows"
+assert sw.EMBEDDED["windows"][:2] == ("windows-settings.py", "WindowsSettings")
+
+windows = load("windows-settings.py")
+assert [c[0] for c in windows.TITLE_BAR_CHOICES] == ["floating", "tiling", "both", "never"]
+assert windows.read_settings()["title_bars"] == "never"
+
+class Page:
+    def set_status(self, message, error=False):
+        assert not error, message
+
+panel = windows.WindowsSettings.__new__(windows.WindowsSettings)
+panel.win = Page()
+panel.loading = False
+panel.state = windows.read_settings()
+panel.reload = lambda: setattr(panel, "state", windows.read_settings())
+panel.on_pick(None, "title-bars", "both")
+assert panel.state["title_bars"] == "both", panel.state
+PY
+  [[ $(run_tb current) == both && $(cat "$tb_home/.config/demiarch/hyprbars") == both ]] \
     && grep -qx "hyprctl reload" "$tb_log"
 }
-check "titlebars.sh menu lists all four options with current badge, anchors, and saves choice" tb_menu_works
+redirect_tb() {
+  run_tb >/dev/null && run_tb --anchor northwest >/dev/null && run_tb menu --corner southwest >/dev/null
+}
+check "titlebars.sh opens Title bars on the Settings Windows page, lists four options, and saves the choice" tb_settings_window_works
 
 # ── 3. Settings Hub integration (anchor + handoff + profile links) ──────────────────────
 profiles_link_titlebars() {

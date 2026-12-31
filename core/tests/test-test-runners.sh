@@ -48,6 +48,7 @@ list_has_suites_and_standalone() {
     grep -qx 'test-advanced-disks-562' <<< "$out" &&
     grep -qx 'test-simple-install-regression-562' <<< "$out" &&
     grep -qx 'test-advanced-disk-ui-562' <<< "$out" &&
+    grep -qx 'test-advanced-disk-exec-562' <<< "$out" &&
     grep -qx 'test-native-gtk-menus' <<< "$out" &&
     grep -qx 'test-test-runners' <<< "$out"
 }
@@ -80,6 +81,8 @@ list_matches_files_on_disk() {
   done
   for t in "$tests_directory"/test-*.sh "$tests_directory"/test-*.py; do
     name=$(basename "$t"); name=${name%.*}
+    # test-advanced-exec-loop-562.sh is a manual root-only loop-device test.
+    [[ $name == test-advanced-exec-loop-562 ]] && continue
     # test-displays-app-289.py is run by test-display.sh inside run-desktop-tests.sh.
     [[ $name == test-displays-app-289 ]] && continue
     if grep -qF "$(basename "$t")" <<< "$suites_text"; then

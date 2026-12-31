@@ -54,7 +54,7 @@ cmd_help() {
     help "Show this list" version "Print the version"
   printf 'Documentation: %s\nAgent guide:   %s\n' \
     "https://github.com/berition/demiArch/tree/main/docs" /usr/share/doc/demiarch/AGENTS.md
-  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio\n'
+  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio (read-only; --allow-writes enables changes)\n'
 }
 
 cmd_about() {
@@ -64,7 +64,7 @@ cmd_about() {
   printf 'Documentation: %s\n' "https://github.com/berition/demiArch/tree/main/docs"
   printf 'Issues:        %s\n' "https://github.com/berition/demiArch/issues"
   printf 'Agent guide:   %s\n' /usr/share/doc/demiarch/AGENTS.md
-  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio\n'
+  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio (read-only; --allow-writes enables changes)\n'
 }
 
 run_tool() {

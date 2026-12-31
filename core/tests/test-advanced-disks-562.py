@@ -82,6 +82,33 @@ def guid(value):
     return uuid.UUID(value).bytes_le
 
 
+def existing_layout(cfg):
+    """sda1: 25 GiB root; sda2: home; sda3: swap; sda4: unselected NTFS."""
+    disk = next(d for d in cfg["lsblk"]["blockdevices"] if d["path"] == "/dev/sda")
+    kids, entries = [], []
+    start = 2048
+    for n, gib, fs, label in [(1, 25, "ext4", "OldRoot"), (2, 4, "ext4", "Home"),
+                              (3, 2, "swap", "Swap"), (4, 2, "ntfs", "Windows")]:
+        size = gib * GIB
+        path = "/dev/sda%d" % n
+        uid = str(uuid.UUID(int=0x100 + n))
+        puid = str(uuid.UUID(int=0x200 + n))
+        ptype = ("0657fd6d-a4ab-43c4-84e5-0933c84b4f4f" if fs == "swap"
+                 else "0fc63daf-8483-4772-8e79-3d69d8477de4")
+        child = copy.deepcopy(disk["children"][0])
+        child.update(name="sda%d" % n, kname="sda%d" % n, path=path, size=size, start=start,
+                     partn=n, fstype=fs, label=label, partlabel=label, uuid=uid, partuuid=puid,
+                     parttype=ptype, mountpoints=[])
+        child["maj:min"] = "8:%d" % (50 + n)
+        kids.append(child)
+        entries.append({"node": path, "start": start, "size": size // 512,
+                        "type": ptype.upper(), "uuid": puid})
+        cfg["blkid"][path] = {"TYPE": fs, "UUID": uid, "LABEL": label}
+        start += size // 512
+    disk["children"] = kids
+    cfg["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"] = entries
+
+
 class AdvancedDiskTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -264,7 +291,8 @@ class AdvancedDiskTests(unittest.TestCase):
         self.assertIn("/dev/nvme0n1p2: partition 2", out)
         self.assertIn("-> /home (Btrfs, defaults)", out)
         self.assertIn("swap: /dev/sda3", out)
-        self.assertIn("swapon /dev/sda3", out)
+        self.assertIn("add UUID entry for /dev/sda3 to /mnt/etc/fstab as swap (enabled at next boot)", out)
+        self.assertNotIn("swapon", out)
         untouched = out.split("Disk /dev/sdb")[1].split("Firmware boot entry:")[0]
         self.assertIn("entire disk:", untouched)
         self.assertNotIn("/dev/sdb", out.split("Disk commands, in order:")[1])
@@ -349,13 +377,41 @@ class AdvancedDiskTests(unittest.TestCase):
         for part, message in [
             ("/dev/sda1", "refusing to format EFI"),
             ("/dev/sda2", "refusing to format Microsoft reserved"),
-            ("/dev/sda4", "selecting existing partitions is not available"),
-            ("/dev/disk/by-id/root", "selecting existing partitions is not available"),
+            ("/dev/sda4", "/dev/sda4 is not a whole disk; use the whole disk for a new partition, or write <mount point> /dev/sda4 format or keep to use this partition"),
+            ("/dev/disk/by-id/root", "/dev/sda4 is not a whole disk; use the whole disk for a new partition, or write <mount point> /dev/sda4 format or keep to use this partition"),
         ]:
             with self.subTest(part=part):
                 self.invalid(message, "/ " + part + " rest\n")
         self.load("bitlocker")
         self.invalid("refusing to format /dev/sda3", "/ /dev/sda rest\n/home /dev/sda3 2GiB\n")
+
+    def test_existing_partition_parser_refusals(self):
+        self.load("multi")
+        existing_layout(self.cfg)
+        root = "/ /dev/sda1 format"
+        plan = lambda text: (text + "|").replace("|", "\n")
+        cases = [
+            ("/ /dev/sda1 keep", "root (/) must use format; it cannot be kept"),
+            (root + "|/home /dev/sda2 keep start=2048", "takes no additional options"),
+            (root + "|swap /dev/sda3 format start=2048", "takes no additional options"),
+            (root + "|/home /dev/sda2 keep extra more", "expected <mount point>"),
+            (root + "|/boot /dev/sda4 keep", "reusing an EFI system partition is not available"),
+            (root + "|/boot /dev/sda4 format", "reusing an EFI system partition is not available"),
+        ]
+        for text, message in cases:
+            with self.subTest(plan=text):
+                self.invalid(message, plan(text))
+        out = self.valid(plan(root + "|/home /dev/sda2 keep|swap /dev/sda3 keep"))
+        for line in out.split("Disk commands, in order:")[1].splitlines():
+            if line.strip().startswith(("wipefs", "mkfs", "mkswap")):
+                self.assertNotIn(line.split()[-1], ["/dev/sda2", "/dev/sda3", "/dev/sda4"], line)
+        efi = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+        self.dev("/dev/sda4")["parttype"] = efi
+        self.table()["partitions"][3]["type"] = efi.upper()
+        for action in ("format", "keep"):
+            with self.subTest(efi=action):
+                self.invalid("refusing to use /dev/sda4 (EFI system partition)",
+                             plan(root + "|/home /dev/sda4 " + action))
 
     def test_duplicate_filesystem_uuids(self):
         self.load("multi")
@@ -474,20 +530,34 @@ class AdvancedDiskTests(unittest.TestCase):
                    env_extra={"DEMIARCH_YES": "yes", "WIZ_CONFIRMED": "1",
                               "DEMIARCH_DISKS": "/dev/sda"})
 
-    def test_write_mode_and_missing_plan_are_refused_before_probing(self):
+    def test_write_mode_requires_confirmation(self):
         plan = str(self.base / "plan with spaces")
-        for args in [
-            ["--advanced"],
-            ["--advanced", "--plan", plan],
-            ["--yes", "--advanced", "--plan", plan],
-            ["--dry-run", "--plan", plan],
+        hook = {"DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                "DEMIARCH_USER": "alex", "DEMIARCH_PASSWORD": "test-password",
+                "DEMIARCH_PROFILE": "minimal"}
+        result = self.run_plan(args=["--advanced", "--plan", plan], env_extra=hook)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines()[0], "Advanced disk plan")
+        self.assertIn("the warnings were not acknowledged", result.stderr)
+        self.assertIn("Nothing on your drives was changed.", result.stderr)
+
+        for bypass_args, env in [
+            (["--advanced", "--plan", plan], dict(hook, DEMIARCH_YES="yes")),
+            (["--yes", "--advanced", "--plan", plan], hook),
         ]:
-            with self.subTest(args=args):
-                result = self.run_plan(args=args, env_extra={"DEMIARCH_YES": "yes"})
+            with self.subTest(args=bypass_args):
+                result = self.run_plan(args=bypass_args, env_extra=env)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(self.commands, [])
-                if "--dry-run" not in args:
-                    self.assertIn("cannot write to disks yet", result.stderr)
+                self.assertIn("Advanced mode never skips its typed confirmation", result.stderr)
+
+        result = self.run_plan(args=["--advanced"], env_extra=hook)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("error: input ended", result.stderr)
+
+        result = self.run_plan(args=["--dry-run", "--plan", plan],
+                               env_extra={"DEMIARCH_YES": "yes"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.commands, [])
 
 
 if __name__ == "__main__":

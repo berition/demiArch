@@ -216,6 +216,13 @@ managed_backup() {
   if [[ $dest == */.local/state/demiarch/backups/* ]]; then
     ensure_user_dir "$(dirname "$dest")"
     user_home_guard "$file" parents
+    if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+      local original=$dest suffix=1
+      while [[ -e $dest || -L $dest ]]; do
+        dest="$original.$suffix"
+        suffix=$((suffix + 1))
+      done
+    fi
     user_home_as_account "$file" mv -f "$file" "$dest"
     if [[ $EUID -eq 0 ]]; then
       user=$(config_user); group=$(id -gn "$user")
@@ -249,11 +256,15 @@ managed_link() {
   ensure_user_dir "$(dirname "$dest")"
   user_home_guard "$dest" parents
   if [[ -L $dest && $(readlink "$dest") == "$DEMIARCH_ROOT"/* ]]; then
-    user_home_as_account "$dest" rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+    if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+      managed_backup "$dest" || die "could not back up $dest"
+    else
+      user_home_as_account "$dest" rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+    fi
   elif [[ -L $dest || -d $dest ]]; then
     managed_backup "$dest"
   elif [[ -e $dest ]]; then
-    if managed_same "$dest" "$source"; then user_home_as_account "$dest" rm -f "$dest"; else managed_backup "$dest"; fi
+    if [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] && managed_same "$dest" "$source"; then user_home_as_account "$dest" rm -f "$dest"; else managed_backup "$dest"; fi
   fi
   user_home_as_account "$dest" ln -sfn "$source" "$dest"
   if [[ $EUID -eq 0 ]]; then
@@ -655,6 +666,7 @@ desktop_link_profile() {
 # toolbox at that retired file, is removed; a file or a link of the person's own stays.
 desktop_remove_retired_links() {
   local home dest target retired
+  [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] || return 0
   home=$(config_home)
   for retired in \
     hypr/rofi-anchor.sh:desktops/shared/hypr/rofi-anchor.sh \
@@ -708,6 +720,7 @@ desktop_link_settings_apps() {
     target=$(readlink "$link")
     [[ $target == */desktops/shared/settings-apps/${link##*/} ]] || continue
     [[ -f $registry/${link##*/} ]] && continue
+    [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]] || continue
     MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
       printf 'would remove %s (its settings app is gone)\n' "$link"
@@ -995,6 +1008,10 @@ desktop_cursor_setup() {
   for dir in "$home/.local/share/icons" "$home/.icons"; do
     theme=$dir/GoogleDot-Black
     [[ -e $theme || -L $theme ]] || continue
+    if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+      echo "keeping the GoogleDot-Black cursor theme $theme in the existing home"
+      continue
+    fi
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would remove the unused GoogleDot-Black cursor theme $theme"; continue; fi
     user_home_guard "$theme" parents
     if user_home_as_account "$theme" rm -rf -- "$theme"; then
@@ -1485,7 +1502,7 @@ desktop_plugins_setup() {
     return 0
   fi
   log "Building the Hyprland plugins as $user (no password needed)"
-  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" PATH="/usr/local/bin:/usr/bin" \
+  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" PATH="/usr/local/bin:/usr/bin" DEMIARCH_KEPT_HOME="${DEMIARCH_KEPT_HOME:-}" \
     "$script" build "$profile" \
     || warn "some Hyprland plugins did not build; the desktop works without them. As $user: ~/.config/hypr/plugins.sh build"
 }
@@ -1500,7 +1517,11 @@ desktop_plugins_leave_hyprpm() {
   local user=$1 home=$2 dir entry name
   local -a others=()
   user_home_guard "$home/.local/state/demiarch/plugins-built" parents
-  user_home_as_account "$home/.local/state/demiarch/plugins-built" rm -f -- "$home/.local/state/demiarch/plugins-built"
+  if [[ ${DEMIARCH_KEPT_HOME:-} != 1 ]]; then
+    user_home_as_account "$home/.local/state/demiarch/plugins-built" rm -f -- "$home/.local/state/demiarch/plugins-built"
+  elif [[ -e "$home/.local/state/demiarch/plugins-built" || -L "$home/.local/state/demiarch/plugins-built" ]]; then
+    managed_backup "$home/.local/state/demiarch/plugins-built" || die "could not back up the plugins-built marker"
+  fi
   dir=${DEMIARCH_HYPRPM_CACHE:-/var/cache/hyprpm}/$user
   [[ -d $dir && ! -L $dir ]] || return 0
   for entry in "$dir"/*/; do
@@ -2142,7 +2163,11 @@ desktop_write_app_choices() {
   if [[ -z $text ]]; then
     if [[ -f $dst && -z ${DEMIARCH_DRY_RUN:-} ]]; then
       user_home_guard "$dst" parents
-      user_home_as_account "$dst" rm -f "$dst"
+      if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+        managed_backup "$dst" || die "could not back up $dst"
+      else
+        user_home_as_account "$dst" rm -f "$dst"
+      fi
       desktop_reload_app_choices
     fi
     return 0

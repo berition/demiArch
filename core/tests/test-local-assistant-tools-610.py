@@ -403,7 +403,7 @@ class ToolTests(ToolBase):
         self.assertEqual(proposals, [])
         replies = [m["content"] for m in self.ollama.requests[1][1]["messages"] if m["role"] == "tool"]
         self.assertEqual(len(replies), 5)
-        for reply, panel in zip(replies, ("Displays", "Startup", "Update", "Apps", "Advanced")):
+        for reply, panel in zip(replies, ("Displays", "Startup", "Update", "Apps", "Settings")):
             self.assertIn("Rejected", reply)
             self.assertIn(panel, reply)
         self.assertEqual(self.commands(), [])

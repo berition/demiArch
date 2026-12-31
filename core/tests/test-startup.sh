@@ -1523,25 +1523,37 @@ bash "$st" run-marked 3 9534 'kill -9 $$' >/dev/null 2>&1
 killed=$?
 check "subreaper: run-marked reports 128+9 when the command is killed by SIGKILL" '[[ $killed == 137 ]]'
 
-# Signals sent to run-marked reach the command, and the exit code is 128 + signal. Start it
-# with SIGINT at its default, since a background job would otherwise inherit SIGINT ignored.
+# Signals sent to run-marked reach the command, and the exit code is 128 + signal. Reset
+# signal dispositions to SIG_DFL: a background job inherits SIGINT/SIGQUIT ignored, and a
+# non-interactive test runner (e.g. under nohup) may also inherit SIGHUP ignored.
 sig_reset=$work/sig-reset.py
 cat > "$sig_reset" <<'PY'
 import os, signal, sys
-for s in (signal.SIGINT, signal.SIGQUIT):
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM):
     signal.signal(s, signal.SIG_DFL)
 os.execv("/bin/bash", ["bash"] + sys.argv[1:])
 PY
 for spec in TERM:143 INT:130 HUP:129; do
   sig=${spec%%:*} want=${spec##*:}
+  rm -rf "$(place_dir_of 9535)"
   python3 "$sig_reset" "$st" run-marked 3 9535 'sleep 45' >/dev/null 2>&1 &
   launcher_s=$!
-  sleep 0.8
-  sub_s=$(child_pid "$launcher_s")
-  cmd_s=$(child_pid "$sub_s")
+  sub_s='' cmd_s=''
+  for _ in $(seq 50); do
+    sub_s=$(child_pid "$launcher_s")
+    [[ -n $sub_s ]] && cmd_s=$(child_pid "$sub_s")
+    [[ -n $cmd_s && -f $(place_dir_of 9535)/$cmd_s ]] && break
+    sleep 0.1
+  done
   kill -"$sig" "$sub_s" 2>/dev/null
-  sleep 0.8
-  forwarded() { [[ -n $cmd_s ]] && { [[ ! -e /proc/$cmd_s ]] || [[ $(proc_state "$cmd_s") == Z ]]; }; }
+  forwarded() {
+    [[ -n $cmd_s ]] || return 1
+    for _ in $(seq 50); do
+      [[ ! -e /proc/$cmd_s || $(proc_state "$cmd_s") == Z ]] && return 0
+      sleep 0.1
+    done
+    return 1
+  }
   check "subreaper: SIG$sig sent to run-marked is forwarded to the command" forwarded
   wait "$launcher_s" 2>/dev/null
   got=$?

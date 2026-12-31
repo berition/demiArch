@@ -21,6 +21,13 @@ if [[ ${1:-} != --dump ]]; then
   bar_panel_prepare network-manager "$@"
 fi
 
+# No arguments opens the Network page of the combined Settings window (#661).
+# The bar still opens the corner popup with --anchor. --dump stays headless.
+if (( $# == 0 )) && [[ -f $here/settings-window.py ]] && command -v python3 >/dev/null; then
+  unset DEMIARCH_ROFI_ANCHOR
+  exec python3 "$here/settings-window.py" network
+fi
+
 if command -v python3 >/dev/null && [[ -f $here/network-manager.py ]]; then
   exec python3 "$here/network-manager.py" "$@"
 fi

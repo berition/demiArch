@@ -6,7 +6,7 @@ Native GTK3 + `gtk-layer-shell` desktop bar for Hyprland (`demiarch-bar.py`, con
 
 Six edge-anchored pills sit flush against the screen edges at a fixed `44px` bar height (exclusive zone):
 
-- **Top-left:** Settings Hub button (`dA`), active window title, and global app menu slots (`0..7`). `Super+Ctrl+Space` also opens the Settings Hub in both modes.
+- **Top-left:** Settings button (`dA`), active window title, and global app menu slots (`0..7`). `Super+Ctrl+Space` and the **Settings** entry in the app launcher also open Settings in both modes.
 - **Top-center:** Split date and 24-hour time cards; clicking either opens `calendar-panel.py`.
 - **Top-right:** Power button.
 - **Bottom-left:** Apps button.
