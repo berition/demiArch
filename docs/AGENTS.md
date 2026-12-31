@@ -25,6 +25,8 @@ modes. `/etc/os-release` identifies the installed release; `ID` remains `arch`.
 - `demiarch mcp`: start the settings MCP server over stdio. Local agents can start it with
   command `demiarch` and the argument `mcp`. It requires the `python-mcp` package.
 
+- `demiarch mcp` cannot change `input:scroll_method` or `input:touchpad:tap_button_map` while they have their empty default values.
+
 ```json
 {"mcpServers": {"demiarch-settings": {"command": "demiarch", "args": ["mcp"]}}}
 ```
