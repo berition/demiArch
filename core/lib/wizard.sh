@@ -113,7 +113,7 @@ wiz_leave() {
     printf '\033[0m\033[?25h\033[?1049l' >&8 2>/dev/null || true
     WIZ_ACTIVE=0
   fi
-  [[ -n $WIZ_STATE_FILE ]] && rm -f "$WIZ_STATE_FILE"
+  [[ -n $WIZ_STATE_FILE ]] && rm -f "$WIZ_STATE_FILE" "$WIZ_STATE_FILE.live" "$WIZ_STATE_FILE.live.tmp"
   return 0
 }
 
@@ -822,8 +822,28 @@ wiz_menu() {
     (( sel >= top + page )) && top=$(( sel - page + 1 ))
     local end=$(( top + page ))
     (( end > n )) && end=$n
+    local grouped=0 used=0 need=1
+    if (( ${WIZ_MULTI:-0} && ${WIZ_MENU_GROUPED:-0} )) && (( ${#WIZ_APP_GROUPS[@]} == n )); then
+      grouped=1
+      while true; do
+        used=0
+        for (( end=top; end<n; end++ )); do
+          need=1
+          if (( end == top )) || [[ ${WIZ_APP_GROUPS[end]} != "${WIZ_APP_GROUPS[end-1]}" ]]; then need=2; fi
+          (( used + need <= page || end == top )) || break
+          used=$(( used + need ))
+        done
+        (( sel < end || top >= sel )) && break
+        top=$(( top + 1 ))
+      done
+    fi
     local mark row_text pad_len pad_s det
     for (( i = top; i < end; i++ )); do
+      if (( grouped )); then
+        if (( i == top )) || [[ ${WIZ_APP_GROUPS[i]} != "${WIZ_APP_GROUPS[i-1]}" ]]; then
+          wiz_plain_row "${WIZ_APP_GROUPS[i]}" "$C_ACCENT"
+        fi
+      fi
       mark=''
       (( ${WIZ_MULTI:-0} )) && { (( ticked[i] )) && mark="$S_ON " || mark="$S_OFF "; }
       if (( i == sel )); then
@@ -884,7 +904,7 @@ wiz_menu() {
 wiz_searchable_menu() {
   local step=$1 title=$2 body=$3 default_val=$4; shift 4
   local -a values=() labels=() details=() search_keys=() match_idx=()
-  local item rest val lbl det i n m sel=0 top=0 query='' q_low='' page avail note=''
+  local item rest val lbl det i n m sel=0 top=0 query='' q_low='' page avail note='' previous=-1 before_query=''
   for item in "$@"; do
     val=${item%%|*}
     rest=${item#*|}
@@ -924,6 +944,8 @@ wiz_searchable_menu() {
     fi
   done
 
+  if (( m > 0 )); then previous=${match_idx[sel]}; fi
+
   while true; do
     wiz_page_start "$step" "$title" "$body"
     # Reserve 2 rows below the list for the search/filter line and optional scroll/error line
@@ -936,7 +958,7 @@ wiz_searchable_menu() {
     page=$avail; (( page >= 1 )) || page=1
 
     if (( m == 0 )); then
-      sel=0; top=0
+      sel=-1; top=0
       wiz_plain_row "No matches for \"${query}\". Press Backspace to edit or Esc to clear." "$C_YELLOW"
     else
       (( sel >= m )) && sel=$(( m - 1 ))
@@ -1009,12 +1031,13 @@ wiz_searchable_menu() {
     fi
     wiz_key
     note=''
+    before_query=$query
     case $WIZ_KEY in
       UP)     (( m > 0 )) && sel=$(( (sel + m - 1) % m )) ;;
       DOWN)   (( m > 0 )) && sel=$(( (sel + 1) % m )) ;;
       PGUP)   (( m > 0 )) && { sel=$(( sel - page )); (( sel < 0 )) && sel=0; } ;;
       PGDN)   (( m > 0 )) && { sel=$(( sel + page )); (( sel >= m )) && sel=$(( m - 1 )); } ;;
-      HOME)   sel=0 ;;
+      HOME)   (( m > 0 )) && sel=0 ;;
       END)    (( m > 0 )) && sel=$(( m - 1 )) ;;
       LEFT)   [[ -z $query ]] && return 1 ;;
       ESC)
@@ -1041,6 +1064,16 @@ wiz_searchable_menu() {
       *)
         query+=$WIZ_KEY; _wiz_filter_matches; sel=0; top=0 ;;
     esac
+    # Clearing a search returns to the choice made before it, or to the item moved to
+    # within its results. Typing alone must not replace it with the first item.
+    if [[ -z $query && ( -n $before_query || $WIZ_KEY == CTRL_U ) ]]; then
+      if (( previous >= 0 )); then sel=$previous; fi
+    else
+      case $WIZ_KEY in
+        UP|DOWN|PGUP|PGDN|HOME|END)
+          if (( m > 0 )); then previous=${match_idx[sel]}; fi ;;
+      esac
+    fi
   done
 }
 
@@ -1629,49 +1662,136 @@ wiz_screen_desktop() {
   esac
 }
 
-# The default apps, "module|Name|what it is". Brave Origin, Files, btop and Neovim start
-# ticked; the others start unticked (#183). DEMIARCH_OPTIONAL_APPS
-# in desktop.sh is the list the installer accepts.
-WIZ_APPS=(
-  "brave-origin|Brave Origin browser|With Vimium, Enhancer for YouTube and Dark Reader added"
-  "grok-bot|Grok Bot|The assistant app; opens with Super+G"
-  "nautilus|Files (GNOME Files)|Opens with Super+D"
-  "btop|btop system monitor|In the wallpaper colors"
-  "nvim|Neovim|In the wallpaper colors"
-  "spotify|Spotify|Themed by Spicetify in the wallpaper colors"
-  "vesktop|Vesktop (Discord)|With the midnight theme in the wallpaper colors"
-  "steam|Steam|With Millennium and Material-Theme in the wallpaper colors"
-)
+# The apps come from one catalog, lib/app-choices.sh (#596).
+WIZ_APPS=()
+WIZ_APP_GROUPS=()
 
-# wiz_screen_apps: which default apps to install. Space ticks or unticks one. Not
-# asked with no desktop. Sets WIZ_SKIP_APPS (module names, space between).
+wiz_apps_init() {
+  local entry id cat name source initial desc i profile_apps skip_list
+  if ! declare -p DEMIARCH_APP_CATALOG >/dev/null 2>&1; then
+    # shellcheck source=core/lib/app-choices.sh
+    source "$DEMIARCH_ROOT/lib/app-choices.sh"
+  fi
+  local first=0
+  [[ -v WIZ_APPS_TICKED ]] || { first=1; WIZ_APPS_TICKED=''; }
+  WIZ_APPS=() WIZ_APP_GROUPS=()
+  profile_apps=" $(desktop_choice_profile_apps) "
+  skip_list=" ${DEMIARCH_SKIP_APPS:-} "
+  skip_list=${skip_list//,/ }
+  skip_list=${skip_list//thunar/nautilus}
+  i=0
+  for entry in "${DEMIARCH_APP_CATALOG[@]}"; do
+    IFS='|' read -r id cat name source initial desc <<< "$entry"
+    WIZ_APPS+=("$id|$name [$source]|$desc")
+    WIZ_APP_GROUPS+=("$cat")
+    if (( first )); then
+      if [[ $profile_apps == *" $id "* ]]; then
+        if [[ -v DEMIARCH_SKIP_APPS ]]; then
+          [[ $skip_list == *" $id "* ]] && initial=0 || initial=1
+        fi
+      elif [[ -v DEMIARCH_EXTRA_APPS ]]; then
+        local extras=" ${DEMIARCH_EXTRA_APPS//,/ } "
+        [[ $extras == *" $id "* ]] && initial=1 || initial=0
+      fi
+      [[ $initial != 1 ]] || WIZ_APPS_TICKED+="$i "
+    fi
+    i=$((i + 1))
+  done
+  # Optional local AI assistant (#610). Not a catalog app: stored as a positive opt-in.
+  local model size hint
+  model=$(hardware_assistant_model)
+  size=$(hardware_assistant_size "$model")
+  hint="Private assistant on this computer. Model $model, about $size, downloaded the first time it is opened."
+  WIZ_APPS+=("local-assistant|Local AI assistant|$hint")
+  WIZ_APP_GROUPS+=("Local AI")
+  if (( first )); then
+    if [[ -v DEMIARCH_LOCAL_ASSISTANT ]]; then
+      case ${DEMIARCH_LOCAL_ASSISTANT,,} in
+        yes|on|1|true) WIZ_APPS_TICKED+="$i " ;;
+      esac
+    elif [[ $(hardware_assistant_default_on) == yes ]]; then
+      WIZ_APPS_TICKED+="$i "
+    fi
+  fi
+
+}
+
+# wiz_screen_apps: which apps to install, by category. Space ticks or unticks one; several can
+# be ticked in a category. Not asked with no desktop.
 wiz_screen_apps() {
   WIZ_CURRENT_STEP=Account
-  local item i skip='' items=()
-  if [[ ! -v WIZ_APPS_TICKED ]]; then
-    WIZ_APPS_TICKED=''
-    for i in "${!WIZ_APPS[@]}"; do
-      [[ " $DEMIARCH_DEFAULT_OFF_APPS " == *" ${WIZ_APPS[i]%%|*} "* ]] || WIZ_APPS_TICKED+="$i "
-    done
-  fi
-  # Only the names are listed (#137): the description lines got in the way of scanning and
-  # some were outdated. The highlighted app's description is shown in the hint space (#138).
+  local item i j id cat name source initial desc skip='' extra='' items=() rc=0 warning=0
+  local any app joined=''
+  local -a empty=()
+  wiz_apps_init
+  # Only the names and source tags are listed (#137, #596): the highlighted app's description
+  # is shown in the hint space (#138).
   for item in "${WIZ_APPS[@]}"; do
     item=${item#*|}
     items+=("${item%%|*}|${item#*|}")
   done
-  # Not prefix assignments: bash puts those back when the function returns, and the ticks
-  # would be lost.
-  local rc=0
-  WIZ_MULTI=1 WIZ_MULTI_NONE_OK=1 WIZ_TICKED=$WIZ_APPS_TICKED
-  wiz_menu Account "Which apps should come with the desktop?"     "Brave Origin, Files, btop and Neovim are on by default. Press Space to toggle an app (a = all, n = none), then Enter. You can add any of them later with sudo pacman." 0     "${items[@]}" || rc=$?
-  WIZ_MULTI=0 WIZ_MULTI_NONE_OK=
-  (( rc == 0 )) || return 1
-  WIZ_APPS_TICKED=$WIZ_TICKED
+  while true; do
+    # Not prefix assignments: bash puts those back when the function returns, and the ticks
+    # would be lost.
+    rc=0
+    WIZ_MULTI=1 WIZ_MULTI_NONE_OK=1 WIZ_TICKED=$WIZ_APPS_TICKED
+    WIZ_MENU_GROUPED=1
+    wiz_menu Account "Which apps should come with the desktop?" \
+      "Pick as many apps as you like. Space ticks an app (a = all, n = none), Enter continues. [Official]: Arch repositories. [AUR]: community build scripts. [Direct]: the vendor's installer." 0 \
+      "${items[@]}" || rc=$?
+    WIZ_MULTI=0 WIZ_MULTI_NONE_OK= WIZ_MENU_GROUPED=0
+    (( rc == 0 )) || return 1
+    WIZ_APPS_TICKED=$WIZ_TICKED
+
+    # Warn when a category that normally has an app is empty. The other categories are optional
+    # and start empty, so keeping the defaults does not show a warning.
+    empty=()
+    for i in "${!DEMIARCH_APP_CATALOG[@]}"; do
+      IFS='|' read -r id cat name source initial desc <<< "${DEMIARCH_APP_CATALOG[i]}"
+      [[ $initial == 1 ]] || continue
+      any=0
+      for j in "${!WIZ_APPS[@]}"; do
+        if [[ ${WIZ_APP_GROUPS[j]} == "$cat" && " $WIZ_APPS_TICKED " == *" $j "* ]]; then any=1; fi
+      done
+      (( any )) || empty+=("$cat")
+    done
+    (( ${#empty[@]} )) || break
+    joined=''
+    for cat in "${empty[@]}"; do joined+="${joined:+, }$cat"; done
+    WIZ_MENU_SECTION_TITLE="$S_WARN No apps chosen in some categories"
+    WIZ_MENU_SECTION_COLOR=$C_YELLOW
+    WIZ_MENU_SECTION_LINE_COLOR=''
+    WIZ_MENU_SECTION_LINES=("Empty: $joined")
+    warning=0
+    wiz_menu Account "Continue with some categories empty?" \
+      "No apps are selected for: $joined. You can go back and choose some, or continue and add apps later." 0 \
+      "Go back and choose apps|Keep your ticks and return to the apps page" \
+      "Yes, continue anyway|Install no apps from these categories" || warning=$?
+    WIZ_MENU_SECTION_TITLE='' WIZ_MENU_SECTION_LINES=()
+    (( warning == 0 )) && [[ $WIZ_CHOICE == 1 ]] && break
+  done
+
+  # Keep the established order of the default apps, then Ghostty.
+  for app in $(desktop_choice_profile_apps); do
+    for i in "${!WIZ_APPS[@]}"; do
+      id=${WIZ_APPS[i]%%|*}
+      [[ $id == "$app" ]] || continue
+      [[ " $WIZ_APPS_TICKED " == *" $i "* ]] || skip+="$app "
+    done
+  done
+  WIZ_LOCAL_ASSISTANT=no
   for i in "${!WIZ_APPS[@]}"; do
-    [[ " $WIZ_APPS_TICKED " == *" $i "* ]] || skip+="${WIZ_APPS[i]%%|*} "
+    id=${WIZ_APPS[i]%%|*}
+    if [[ $id == local-assistant ]]; then
+      [[ " $WIZ_APPS_TICKED " == *" $i "* ]] && WIZ_LOCAL_ASSISTANT=yes
+      continue
+    fi
+    if [[ " $(desktop_choice_profile_apps) " != *" $id "* && " $WIZ_APPS_TICKED " == *" $i "* ]]; then
+      extra+="$id "
+    fi
   done
   WIZ_SKIP_APPS=${skip% }
+  WIZ_EXTRA_APPS=${extra% }
 }
 
 # wiz_screen_options: optional system choices reachable from Review without adding clicks to
@@ -1729,6 +1849,12 @@ wiz_summary() {
     if [[ -n ${WIZ_SKIP_APPS:-} ]]; then app_s="skipping ${WIZ_SKIP_APPS// /, }"
     else app_s="all default apps"; fi
     printf 'Desktop & apps:  %s (%s)\n' "$desk_s" "$app_s"
+    [[ -z ${WIZ_EXTRA_APPS:-} ]] || printf 'Extra apps:      %s\n' "${WIZ_EXTRA_APPS// /, }"
+    if [[ ${WIZ_LOCAL_ASSISTANT:-no} == yes ]]; then
+      printf 'Local AI assistant: on (%s)\n' "$(hardware_assistant_model)"
+    else
+      printf 'Local AI assistant: off\n'
+    fi
   else
     printf 'Desktop:         %s\n' "$desk_s"
   fi
@@ -1814,12 +1940,9 @@ wiz_questions() {
   if [[ -v DEMIARCH_SKIP_APPS ]]; then WIZ_SKIP_APPS=$DEMIARCH_SKIP_APPS
   else WIZ_SKIP_APPS=$DEMIARCH_DEFAULT_OFF_APPS; fi
   WIZ_LIB32=${DEMIARCH_LIB32_DRIVERS:-${HW_LIB32_DRIVERS:-yes}}
-  WIZ_APPS_TICKED=''
-  local idx app
-  for idx in "${!WIZ_APPS[@]}"; do
-    app=${WIZ_APPS[idx]%%|*}
-    [[ " ${WIZ_SKIP_APPS//,/ } " == *" $app "* ]] || WIZ_APPS_TICKED+="$idx "
-  done
+  unset WIZ_APPS_TICKED
+  WIZ_EXTRA_APPS=${DEMIARCH_EXTRA_APPS:-}
+  wiz_apps_init
   WIZ_PROFILE=$(desktop_profile_name "$WIZ_PROFILE")
   case $WIZ_PROFILE in hyprland) WIZ_PROFILE=floating ;; minimal) WIZ_PROFILE=none ;; esac
   WIZ_CONFIRMED=0
@@ -1833,6 +1956,8 @@ wiz_questions() {
     fi
     if [[ $name == apps && $WIZ_PROFILE == none ]]; then
       WIZ_SKIP_APPS=
+      WIZ_EXTRA_APPS=
+      WIZ_LOCAL_ASSISTANT=no
       if (( direction > 0 && edit )); then i=$review_index; edit=0
       else i=$(( i + direction )); (( i >= 0 )) || i=0; fi
       continue
@@ -1862,6 +1987,10 @@ wiz_questions() {
   [[ -z $WIZ_PASSWORD ]] || DEMIARCH_PASSWORD=$WIZ_PASSWORD
   DEMIARCH_PROFILE=$WIZ_PROFILE
   DEMIARCH_SKIP_APPS=$WIZ_SKIP_APPS
+  if [[ $WIZ_PROFILE != none ]]; then DEMIARCH_EXTRA_APPS=${WIZ_EXTRA_APPS:-}; fi
+  if [[ $WIZ_PROFILE != none ]]; then DEMIARCH_LOCAL_ASSISTANT=${WIZ_LOCAL_ASSISTANT:-no}
+  else DEMIARCH_LOCAL_ASSISTANT=no
+  fi
   if [[ ${WIZ_LIB32:-yes} == no ]]; then
     DEMIARCH_LIB32_DRIVERS=no
   elif [[ -n ${DEMIARCH_LIB32_DRIVERS:-} && $DEMIARCH_LIB32_DRIVERS == no && ${WIZ_LIB32:-yes} == yes ]]; then
@@ -1904,23 +2033,23 @@ wiz_stage_bounds() {
   local key=$1 has_desktop=${2:-1}
   if (( has_desktop )); then
     case $key in
-      drive)   echo "0 6" ;;
-      base)    echo "6 36" ;;
-      setup)   echo "36 48" ;;
-      boot)    echo "48 52" ;;
-      account) echo "52 54" ;;
-      desktop) echo "54 96" ;;
-      finish)  echo "96 100" ;;
+      drive)   echo "0 3" ;;
+      base)    echo "3 36" ;;
+      setup)   echo "36 46" ;;
+      boot)    echo "46 48" ;;
+      account) echo "48 49" ;;
+      desktop) echo "49 98" ;;
+      finish)  echo "98 100" ;;
       *)       echo "0 100" ;;
     esac
   else
     case $key in
-      drive)   echo "0 10" ;;
-      base)    echo "10 62" ;;
-      setup)   echo "62 82" ;;
-      boot)    echo "82 90" ;;
-      account) echo "90 94" ;;
-      finish)  echo "94 100" ;;
+      drive)   echo "0 5" ;;
+      base)    echo "5 80" ;;
+      setup)   echo "80 93" ;;
+      boot)    echo "93 96" ;;
+      account) echo "96 98" ;;
+      finish)  echo "98 100" ;;
       *)       echo "0 100" ;;
     esac
   fi
@@ -1950,6 +2079,157 @@ wiz_desktop_parts() {
   unset -f _wiz_desktop_part
 }
 
+# ─────────────────────────────────────────────────────────── live download progress (#600) ──
+# When its output goes to the log file, pacman prints no progress bars. It writes one
+# " <package> downloading..." line when each download starts, and "installing <package>..."
+# for each package instead of "(N/M) installing <package>". Downloads are therefore measured
+# from the package cache: the bytes added since the transaction's "Total Download Size" line,
+# compared with that size, once a second. Everything here only feeds the progress page. Any
+# failure is ignored, so progress reporting can never stop or fail an install.
+
+WIZ_DL_ACTIVE=0
+WIZ_DL_TOTAL=0
+WIZ_DL_ID=0
+WIZ_DL_STARTED=0
+WIZ_DL_FILES=0
+WIZ_DL_PKGS=0
+WIZ_DL_LO=12
+WIZ_DL_HI=42
+
+# wiz_cache_bytes: prints the bytes in the pacman package caches the install downloads into.
+wiz_cache_bytes() {
+  local dir size total=0
+  local -a dirs=()
+  if [[ -n ${DEMIARCH_PACMAN_CACHE_DIR:-} ]]; then
+    dirs=("$DEMIARCH_PACMAN_CACHE_DIR")
+  else
+    dirs=(/mnt/var/cache/pacman/pkg /var/cache/pacman/pkg)
+  fi
+  for dir in "${dirs[@]}"; do
+    [[ -d $dir && -r $dir ]] || continue
+    size=$(timeout 5 du -sb -- "$dir" 2>/dev/null | awk '{ print $1 }') || size=0
+    [[ $size =~ ^[0-9]+$ ]] || size=0
+    total=$(( total + size ))
+  done
+  printf '%s\n' "$total"
+  return 0
+}
+
+# wiz_size_bytes NUMBER UNIT: prints a pacman size such as "123.45 MiB" in bytes.
+wiz_size_bytes() {
+  awk -v n="$1" -v u="$2" 'BEGIN {
+    m = 1
+    if (u == "KiB" || u == "KB" || u == "K") m = 1024
+    else if (u == "MiB" || u == "MB" || u == "M") m = 1024 * 1024
+    else if (u == "GiB" || u == "GB" || u == "G") m = 1024 * 1024 * 1024
+    printf "%d\n", n * m
+  }' 2>/dev/null || printf '0\n'
+  return 0
+}
+
+# wiz_format_bytes BYTES: prints bytes as "812 KiB", "12.4 MiB" and so on.
+wiz_format_bytes() {
+  awk -v b="${1:-0}" 'BEGIN {
+    split("B KiB MiB GiB", u, " ")
+    i = 1
+    while (b >= 1024 && i < 4) { b /= 1024; i++ }
+    if (i == 1) printf "%d %s", b, u[i]
+    else printf "%.1f %s", b, u[i]
+  }' 2>/dev/null || printf '%s B' "${1:-0}"
+  return 0
+}
+
+# wiz_format_seconds SECONDS: prints "45s", "3m 05s" or "1h 02m".
+wiz_format_seconds() {
+  local s=${1:-0}
+  [[ $s =~ ^[0-9]+$ ]] || s=0
+  if (( s < 60 )); then printf '%ds' "$s"
+  elif (( s < 3600 )); then printf '%dm %02ds' "$(( s / 60 ))" "$(( s % 60 ))"
+  else printf '%dh %02dm' "$(( s / 3600 ))" "$(( s % 3600 / 60 ))"
+  fi
+  return 0
+}
+
+# wiz_live_progress: called by wiz_draw_progress after the log is parsed. While a download
+# runs, moves WIZ_STAGE_FRAC with the bytes in the cache and describes the download in
+# WIZ_SUBSTEP (amount, speed and time left). Adds how long the current sub-step has been
+# running once it has stayed the same for a few seconds, so a silent step still looks active.
+wiz_live_progress() {
+  local track='' now cache base=0 prev_bytes=0 prev_time=0 speed=0 done_bytes=0 ratio=0 frac
+  local text='' plain_sub='' sub_since=0 dt inst
+  local dl_id='-'
+  now=$(date +%s 2>/dev/null) || now=$SECONDS
+  [[ $now =~ ^[0-9]+$ ]] || now=$SECONDS
+  [[ -n ${WIZ_STATE_FILE:-} ]] && track="$WIZ_STATE_FILE.live"
+  if [[ -n $track && -f $track && -r $track ]]; then
+    { read -r dl_id base prev_bytes prev_time speed sub_since || true
+      IFS= read -r plain_sub || true
+    } < "$track"
+  fi
+  [[ ${base:-} =~ ^[0-9]+$ ]] || base=0
+
+  if (( ${WIZ_DL_ACTIVE:-0} )) && [[ -n $track ]]; then
+    cache=$(wiz_cache_bytes) || cache=0
+    [[ $cache =~ ^[0-9]+$ ]] || cache=0
+    if [[ $dl_id != "$WIZ_DL_ID" ]]; then
+      # First look at this download. Its "Total Download Size" line is written before the
+      # download starts, so the cache has grown by at most a second of downloading since.
+      base=$cache prev_bytes=$cache prev_time=$now speed=0
+    fi
+    [[ ${prev_bytes:-} =~ ^[0-9]+$ ]] || prev_bytes=$cache
+    [[ ${prev_time:-} =~ ^[0-9]+$ ]] || prev_time=$now
+    [[ ${speed:-} =~ ^[0-9]+$ ]] || speed=0
+    (( cache < base )) && base=$cache
+    done_bytes=$(( cache - base ))
+    dt=$(( now - prev_time ))
+    if (( dt >= 1 )); then
+      inst=0
+      (( cache >= prev_bytes )) && inst=$(( (cache - prev_bytes) / dt ))
+      if (( speed > 0 )); then speed=$(( (speed * 2 + inst) / 3 )); else speed=$inst; fi
+      prev_bytes=$cache prev_time=$now
+    fi
+    if (( WIZ_DL_TOTAL > 0 )); then
+      (( done_bytes > WIZ_DL_TOTAL )) && done_bytes=$WIZ_DL_TOTAL
+      ratio=$(( done_bytes * 100 / WIZ_DL_TOTAL ))
+      text="Downloading packages: $(wiz_format_bytes "$done_bytes") of $(wiz_format_bytes "$WIZ_DL_TOTAL")"
+    elif (( WIZ_DL_PKGS > 0 )); then
+      ratio=$(( WIZ_DL_FILES * 100 / WIZ_DL_PKGS ))
+      text="Downloading packages: $WIZ_DL_FILES of $WIZ_DL_PKGS"
+    else
+      text="Downloading packages"
+      (( WIZ_DL_FILES > 0 )) && text+=": $WIZ_DL_FILES started"
+    fi
+    (( ratio > 100 )) && ratio=100
+    if (( speed > 0 )); then
+      text+=", $(wiz_format_bytes "$speed")/s"
+      if (( WIZ_DL_TOTAL > done_bytes )); then
+        text+=", $(wiz_format_seconds "$(( (WIZ_DL_TOTAL - done_bytes) / speed ))") left"
+      fi
+    fi
+    # Before the first download starts, keep the log's own "Downloading packages".
+    if (( done_bytes > 0 || WIZ_DL_FILES > 0 )) || [[ -n ${WIZ_DL_STARTED:-} && $WIZ_DL_STARTED != 0 ]]; then
+      WIZ_SUBSTEP=$text
+    fi
+    frac=$(( WIZ_DL_LO + (WIZ_DL_HI - WIZ_DL_LO) * ratio / 100 ))
+    (( frac > ${WIZ_STAGE_FRAC:-0} )) && WIZ_STAGE_FRAC=$frac
+    dl_id=$WIZ_DL_ID
+  fi
+
+  local current_sub=$WIZ_SUBSTEP
+  if [[ $plain_sub != "$current_sub" ]] || ! [[ ${sub_since:-} =~ ^[0-9]+$ ]]; then
+    sub_since=$now
+  elif (( now - sub_since >= 5 )); then
+    WIZ_SUBSTEP+=" (still working, $(wiz_format_seconds "$(( now - sub_since ))"))"
+  fi
+
+  if [[ -n $track ]]; then
+    { printf '%s %s %s %s %s %s\n' "$dl_id" "$base" "$prev_bytes" "$prev_time" "$speed" "$sub_since"
+      printf '%s\n' "$current_sub"
+    } > "$track.tmp" 2>/dev/null && mv -f "$track.tmp" "$track" 2>/dev/null || true
+  fi
+  return 0
+}
+
 # wiz_parse_progress_log LOGFILE STAGE_KEY FEED_MAX [START_LINE]:
 # Parses recent lines of LOGFILE into:
 #   WIZ_SUBSTEP     human-readable active sub-step (strictly limited to STAGE_KEY)
@@ -1961,6 +2241,7 @@ wiz_parse_progress_log() {
   WIZ_SUBSTEP=''
   WIZ_STAGE_FRAC=0
   WIZ_FEED_LINES=()
+  WIZ_DL_ACTIVE=0 WIZ_DL_TOTAL=0 WIZ_DL_ID=0 WIZ_DL_STARTED=0 WIZ_DL_FILES=0 WIZ_DL_PKGS=0
   [[ -r $logfile ]] || return 0
 
   # Live activity feed: last FEED_MAX cleaned non-empty lines from the log.
@@ -1984,7 +2265,83 @@ wiz_parse_progress_log() {
   local slice_lines=120
   # The desktop stage is split across its parts below, which needs every part header.
   [[ $stage_key == desktop ]] && slice_lines=100000
-  if (( start_line > 0 )); then
+  if [[ $stage_key == base ]]; then
+    # Read the whole base stage, keeping only progress lines and combining runs of package
+    # lines in awk, so the per-second refresh stays cheap on a long pacstrap log.
+    mapfile -t raw_lines < <(LC_ALL=C awk -v start="$start_line" '
+      function stage(msg) {
+        if (msg == "Installing the base system") return "base"
+        if (msg == "Erasing and partitioning" || msg == "Formatting" || msg == "Creating subvolumes" || msg == "Mounting") return "drive"
+        if (msg == "Generating fstab" || msg == "Configuring the new system" || msg ~ /^Saving the hardware file/) return "setup"
+        if (msg == "Installing the Limine bootloader") return "boot"
+        if (msg == "Setting your password") return "account"
+        if (msg == "Installing the desktop") return "desktop"
+        if (msg == "Unmounting" || msg ~ /^All done/) return "finish"
+        return ""
+      }
+      function flush() {
+        if (run > 0) out[++nout] = (run > 1 ? sep run sep : "") pending
+        run = 0; pending = ""; pending_kind = ""
+      }
+      function add(s,    kind, q) {
+        kind = ""
+        if (index(s, "==> ") || index(s, ":: Synchronizing package databases") || \
+            index(s, ":: Retrieving packages") || index(s, ":: Processing package changes") || \
+            index(s, ":: Running post-transaction hooks") || index(s, "Total Download Size:") || \
+            index(s, "Total Installed Size:") || index(s, "Packages (") || index(s, "-> Running build hook: [")) {
+          if (!index(s, "==> ") || s ~ /^[[:space:]]*\(/ || \
+              s ~ /^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]/ || \
+              index(s, "==> Installing the base system") || index(s, "==> Installing the desktop") || \
+              index(s, "Total Download Size:") || index(s, "Total Installed Size:") || \
+              index(s, "Packages (") || index(s, "downloading ") || index(s, " downloading...") || \
+              index(s, ":: ") || index(s, "-> Running build hook: [") || \
+              s ~ /==> (Making package: |Retrieving sources\.\.\.|Extracting sources\.\.\.|Starting build\(\)|Starting package\(\)|Creating package|Finished making: |Building from the AUR|Building the Hyprland plugins)/) {
+            flush(); out[++nout] = s
+          }
+          return
+        }
+        if (s ~ /^[[:space:]]*\([[:space:]]*[0-9]+\/[0-9]+\)[[:space:]]+.+$/) {
+          flush(); out[++nout] = s; return
+        }
+        if (s ~ /^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]+[^[:space:]]+\.\.\.[[:space:]]*$/) {
+          if (index(s, "downloading")) { flush(); out[++nout] = s; return }
+          kind = "install"
+        } else if (index(s, " downloading...")) kind = "download"
+        else {
+          q = index(s, "downloading ")
+          if (q && index(substr(s, q + 12), ".pkg.tar")) kind = "download-file"
+          else return
+        }
+        if (run > 0 && pending_kind == kind) { run++; pending = s }
+        else { flush(); run = 1; pending = s; pending_kind = kind }
+      }
+      function handle(s,    q, m) {
+        if (s ~ /^[[:space:]]*$/) return
+        q = index(s, "==> ")
+        if (q) {
+          m = stage(substr(s, q + 4))
+          if (m != "") {
+            if (!saw || (m == "base" && current != "base")) {
+              delete out
+              nout = 0; run = 0; pending = ""; pending_kind = ""
+            }
+            saw = 1; current = m
+          }
+        }
+        if (!saw || current == "base") add(s)
+      }
+      BEGIN { esc = sprintf("%c", 27); sep = sprintf("%c", 31) }
+      NR < start { next }
+      {
+        if (index($0, esc)) gsub(/\033\[[0-9;?]*[A-Za-z]/, "")
+        if (index($0, "\r")) {
+          nparts = split($0, pieces, "\r")
+          for (j = 1; j <= nparts; j++) handle(pieces[j])
+        } else handle($0)
+      }
+      END { flush(); for (j = 1; j <= nout; j++) print out[j] }
+    ' < "$logfile" 2>/dev/null || true)
+  elif (( start_line > 0 )); then
     mapfile -t raw_lines < <(tail -n +"$start_line" "$logfile" 2>/dev/null \
       | tail -n "$slice_lines" \
       | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r/\n/g' \
@@ -2018,13 +2375,16 @@ wiz_parse_progress_log() {
     phase_lines=("${raw_lines[@]}")
   fi
 
-  # Cap phase scan to the last 120 lines of the current phase.
+  # Cap other phases to their last 120 lines. The base stage was compacted above.
   local pcount=${#phase_lines[@]}
-  if [[ $stage_key != desktop ]] && (( pcount > 120 )); then
+  if [[ $stage_key != desktop && $stage_key != base ]] && (( pcount > 120 )); then
     phase_lines=("${phase_lines[@]:pcount-120}")
   fi
 
   local frac=0 sub='' dl_count=0 in_hooks=0
+  # Non-terminal pacman output (#600).
+  local dl_seen=0 dl_total=0 dl_id=0 dl_started=0 dl_files=0 pkg_total=0 nt_done=0 txn=0
+  local repeat_count=1 txn_header=0
 
   # Desktop parts (#22). Each part of the desktop gets an equal share of the desktop stage,
   # and the package steps of that part move the bar inside its share, so the bar keeps moving
@@ -2046,6 +2406,12 @@ wiz_parse_progress_log() {
   fi
 
   for line in "${phase_lines[@]}"; do
+    repeat_count=1
+    if [[ $stage_key == base && $line == $'\037'* ]]; then
+      line=${line#?}
+      repeat_count=${line%%$'\037'*}
+      line=${line#*$'\037'}
+    fi
     if (( parts_on )); then
       if [[ $line == *"==> "* ]]; then
         msg2=${line#*==> }
@@ -2129,6 +2495,15 @@ wiz_parse_progress_log() {
             hk=${hk%%\]*}
             sub="Building initramfs: hook ${hk}"
             (( frac < 68 )) && frac=68 ;;
+          *"==> Starting build:"*)
+            sub="Building initramfs: starting"
+            (( frac < 58 )) && frac=58 ;;
+          *"==> Generating module dependencies"*)
+            sub="Building initramfs: generating module dependencies"
+            (( frac < 72 )) && frac=72 ;;
+          *"==> Creating "*"initcpio image"*|*"==> Creating "*"initramfs image"*)
+            sub="Building initramfs: writing the image"
+            (( frac < 75 )) && frac=75 ;;
           *"==> Image generation successful"*)
             sub="Initramfs image built"
             (( frac < 78 )) && frac=78 ;;
@@ -2164,36 +2539,115 @@ wiz_parse_progress_log() {
             (( prog < 5 )) && prog=5
             sub="Synchronizing package databases" ;;
           *":: Retrieving packages"*)
+            txn_header=0
             in_hooks=0
+            dl_seen=1
             (( prog < 12 )) && prog=12
             sub="Downloading packages" ;;
           *":: Processing package changes"*)
+            txn_header=0
             in_hooks=0
+            dl_seen=0
             (( prog < 45 )) && prog=45
             sub="Processing package changes" ;;
           *":: Running post-transaction hooks"*)
+            txn_header=0
             in_hooks=1
+            dl_seen=0
             (( prog < 88 )) && prog=88
             sub="Running post-transaction hooks" ;;
+          *"Total Download Size:"*)
+            if (( txn_header != 1 )); then
+              txn=$(( txn + 1 )); dl_id=$txn
+            fi
+            txn_header=2
+            dl_started=0 dl_files=0 nt_done=0
+            read -r dl_num dl_unit <<< "$(sed -E 's/.*Total Download Size:[[:space:]]*//' <<< "$line")" || true
+            dl_total=$(wiz_size_bytes "${dl_num:-0}" "${dl_unit:-B}") || dl_total=0
+            [[ $dl_total =~ ^[0-9]+$ ]] || dl_total=0 ;;
+          *"Total Installed Size:"*)
+            if (( txn_header == 0 )) && [[ $line =~ ^[[:space:]]*Total\ Installed\ Size: ]]; then
+              # Cached transaction whose "Packages (N)" line is not in the log.
+              txn=$(( txn + 1 )); dl_id=$txn
+              dl_total=0 dl_started=0 dl_files=0 dl_count=0 nt_done=0 dl_seen=0
+            fi
+            txn_header=3 ;;
+          *"Packages ("*")"*)
+            if [[ $line =~ Packages\ \(([0-9]+)\) ]]; then
+              pkg_total=${BASH_REMATCH[1]}
+              # Every pacman transaction starts here, including cached ones with no download.
+              txn=$(( txn + 1 )); dl_id=$txn
+              dl_total=0 dl_started=0 dl_files=0 dl_count=0 nt_done=0 dl_seen=0
+              txn_header=1
+            fi ;;
+          *" downloading..."*)
+            # pacman without a terminal: " foo-1.2-3 downloading..."
+            dl_count=$(( dl_count + repeat_count ))
+            dl_files=$(( dl_files + repeat_count ))
+            dl_started=1
+            dl_seen=1
+            txn_header=0
+            local dlpkg=${line#"${line%%[![:space:]]*}"}
+            dlpkg=${dlpkg%% downloading...*}
+            sub="Downloading ${dlpkg}"
+            if (( dl_total == 0 )); then
+              local ndl_f=$(( 12 + dl_count * 2 ))
+              (( ndl_f > 42 )) && ndl_f=42
+              (( ndl_f > prog )) && prog=$ndl_f
+            fi ;;
           *"downloading "*".pkg.tar"*)
-            dl_count=$(( dl_count + 1 ))
+            dl_count=$(( dl_count + repeat_count ))
+            dl_files=$(( dl_files + repeat_count ))
+            dl_started=1
+            txn_header=0
             local pkg=${line#*downloading }
             pkg=${pkg%%...*}
             pkg=${pkg%% *}
             sub="Downloading ${pkg}"
-            local dl_f=$(( 12 + dl_count * 2 ))
-            (( dl_f > 42 )) && dl_f=42
-            (( dl_f > prog )) && prog=$dl_f ;;
+            if (( dl_total == 0 )); then
+              local dl_f=$(( 12 + dl_count * 2 ))
+              (( dl_f > 42 )) && dl_f=42
+              (( dl_f > prog )) && prog=$dl_f
+            fi ;;
           *"-> Running build hook: ["*)
             local hk=${line#*\[}
             hk=${hk%%\]*}
             sub="Building initramfs: hook ${hk}"
             (( prog < 92 )) && prog=92 ;;
+          *"==> Making package: "*|*"==> Retrieving sources..."*|*"==> Extracting sources..."*|\
+          *"==> Starting build()"*|*"==> Starting package()"*|*"==> Creating package"*|\
+          *"==> Finished making: "*|*"==> Building from the AUR"*|*"==> Building the Hyprland plugins"*)
+            if (( ! parts_on || part_idx < 0 )); then
+              msg2=${line#*==> }
+              msg2=${msg2%...}
+              sub="$msg2"
+            fi ;;
         esac
+
+        # pacman without a terminal: "installing foo..." (no counter).
+        if [[ $line =~ ^[[:space:]]*(installing|upgrading|reinstalling|downgrading)[[:space:]]+([^[:space:]]+)\.\.\.[[:space:]]*$ ]]; then
+          nt_done=$(( nt_done + repeat_count ))
+          txn_header=0
+          dl_seen=0
+          local nverb=${BASH_REMATCH[1]} npkg=${BASH_REMATCH[2]}
+          if (( pkg_total > 0 )); then
+            local ndone=$nt_done
+            (( ndone > pkg_total )) && ndone=$pkg_total
+            local npf=$(( 48 + ndone * 40 / pkg_total ))
+            (( npf > prog )) && prog=$npf
+            sub="Package (${ndone}/${pkg_total}): ${nverb} ${npkg}"
+          else
+            local npf2=$(( 48 + nt_done ))
+            (( npf2 > 86 )) && npf2=86
+            (( npf2 > prog )) && prog=$npf2
+            sub="Package ${nt_done}: ${nverb} ${npkg}"
+          fi
+        fi
 
         # Match pacman "( 42/145) installing foo" or "( 3/12) Updating linux initcpios..."
         if [[ $line =~ ^[[:space:]]*\([[:space:]]*([0-9]+)/([0-9]+)\)[[:space:]]+(.+)$ ]]; then
           local cur=${BASH_REMATCH[1]} tot=${BASH_REMATCH[2]} action=${BASH_REMATCH[3]}
+          (( in_hooks )) || dl_seen=0
           if (( tot > 0 )); then
             local ratio=$(( cur * 100 / tot ))
             if (( in_hooks )); then
@@ -2231,6 +2685,25 @@ wiz_parse_progress_log() {
   (( frac > 100 )) && frac=100
   WIZ_SUBSTEP=$sub
   WIZ_STAGE_FRAC=$frac
+
+  # A download is running when this stage saw "Retrieving packages" or a download start and
+  # has not reached "Processing package changes" since. The download share of the stage (12
+  # to 42) is mapped into the current desktop part's share when the stage is split in parts.
+  if [[ $stage_key == base || $stage_key == desktop ]] && (( dl_seen )); then
+    WIZ_DL_ACTIVE=1
+    WIZ_DL_TOTAL=$dl_total
+    WIZ_DL_ID="${stage_key}-${dl_id}"
+    WIZ_DL_STARTED=$dl_started
+    WIZ_DL_FILES=$dl_files
+    WIZ_DL_PKGS=$pkg_total
+    if (( parts_on && part_idx >= 0 )); then
+      local nparts=${#part_names[@]}
+      WIZ_DL_LO=$(( 5 + (part_idx * 100 + 12) * 90 / (nparts * 100) ))
+      WIZ_DL_HI=$(( 5 + (part_idx * 100 + 42) * 90 / (nparts * 100) ))
+    else
+      WIZ_DL_LO=12 WIZ_DL_HI=42
+    fi
+  fi
 }
 
 # wiz_install_begin: send everything install.sh prints to the log file and show the progress page.
@@ -2241,12 +2714,12 @@ wiz_install_begin() {
   WIZ_STAGE_KEYS=("${keys[@]}")
   WIZ_START_TIME=$SECONDS
   WIZ_STATE_FILE=$(mktemp /tmp/demiarch-progress.XXXXXX)
-  printf '0 0 0 1\n' > "$WIZ_STATE_FILE"
+  printf '0 0 0 1\n' > "$WIZ_STATE_FILE" 2>/dev/null || true
   : > "$WIZ_LOG"
   exec >> "$WIZ_LOG" 2>&1
-  wiz_draw_progress
+  wiz_draw_progress || true
   (
-    while sleep 1; do wiz_draw_progress; done
+    while sleep 1; do wiz_draw_progress || true; done
   ) &
   WIZ_TICKER_PID=$!
 }
@@ -2266,11 +2739,12 @@ wiz_stage_set() {
         fi
         cur_line=$(( log_lines + 1 ))
       fi
-      printf '%d %d %d %d\n' "$index" "$cur_pct" "$cur_tick" "$cur_line" > "$WIZ_STATE_FILE"
+      printf '%d %d %d %d\n' "$index" "$cur_pct" "$cur_tick" "$cur_line" > "$WIZ_STATE_FILE" 2>/dev/null || true
       break
     fi
   done
-  wiz_draw_progress
+  wiz_draw_progress || true
+  return 0
 }
 
 wiz_draw_progress() {
@@ -2289,10 +2763,11 @@ wiz_draw_progress() {
   _wiz_layout "Full details are saved in $WIZ_LOG"
   (( WIZ_CONTENT_H < 18 )) && feed_max=4
   wiz_parse_progress_log "$WIZ_LOG" "$key" "$feed_max" "$stage_line"
+  wiz_live_progress || true
   pct=$(( b_start + (b_end - b_start) * WIZ_STAGE_FRAC / 100 ))
   (( pct < prev_pct )) && pct=$prev_pct
   (( pct > 100 )) && pct=100
-  [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE"
+  [[ -w $WIZ_STATE_FILE ]] && printf '%d %d %d %d\n' "$now" "$pct" "$tick" "$stage_line" > "$WIZ_STATE_FILE" 2>/dev/null || true
 
   elapsed=$(( SECONDS - WIZ_START_TIME ))
   printf -v line '%d:%02d' $(( elapsed / 60 )) $(( elapsed % 60 ))

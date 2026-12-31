@@ -195,5 +195,92 @@ wrapper_gone() {
 }
 check "wrapper: demiarch-btop is gone, the launcher starts btop, matugen signals btop with SIGUSR2" wrapper_gone
 
+
+# demiArch #590: btop gets AMD GPU names through ROCm SMI, which looks them up in pci.ids.
+pkgwork=$work/packages
+mkdir -p "$pkgwork/home"
+skip_btop=
+
+run_pkg() {
+  env -u DEMIARCH_DRY_RUN -u DEMIARCH_SKIP_PACKAGES -u DEMIARCH_SKIP_CONFIGS \
+    HOME="$pkgwork/home" PATH="$work/bin:$PATH" DEMIARCH_ROOT="$repo" \
+    DEMIARCH_DESTDIR="$pkgwork/dest" PKGW="$pkgwork" DEMIARCH_SKIP_APPS="$skip_btop" \
+    bash -c '
+      command=$1; shift
+      for assignment in "$@"; do export "$assignment"; done
+      source "$DEMIARCH_ROOT/lib/common.sh"
+      source "$DEMIARCH_ROOT/lib/packages.sh"
+      source "$DEMIARCH_ROOT/lib/desktop.sh"
+      pacman() {
+        [[ ${1:-} == -T ]] || { echo "unexpected pacman call: $*" >&2; return 1; }
+        shift
+        local p rc=0
+        for p in "$@"; do
+          grep -qx -- "$p" "$PKGW/installed" || { echo "$p"; rc=127; }
+        done
+        return "$rc"
+      }
+      sudo() { echo "unexpected sudo call: $*" >&2; return 1; }
+      repo_install() {
+        echo "$*" >> "$PKGW/calls"
+        printf "%s\n" "$@" >> "$PKGW/installed"
+      }
+      apply_links() { :; }
+      run_setup() { :; }
+      eval "$command"' test "$@" > "$pkgwork/out" 2>&1
+}
+pkg_reset() {
+  if (( $# )); then printf '%s\n' "$@" > "$pkgwork/installed"; else : > "$pkgwork/installed"; fi
+  : > "$pkgwork/calls"
+}
+pkg_calls() { [[ $(<"$pkgwork/calls") == "$1" ]]; }
+
+gpu_fresh() {
+  pkg_reset
+  run_pkg 'module_install btop' && pkg_calls "btop rocm-smi-lib hwdata"
+}
+check "gpu names: a fresh btop install adds ROCm SMI and the PCI name database (#590)" gpu_fresh
+
+gpu_existing() {
+  local p
+  for p in floating tiling; do
+    run_pkg "desktop_wanted_modules $p" || return 1
+    grep -qx btop "$pkgwork/out" || return 1
+  done
+  pkg_reset btop
+  run_pkg 'module_install btop' && pkg_calls "rocm-smi-lib hwdata" || return 1
+  : > "$pkgwork/calls"
+  run_pkg 'module_install btop' && pkg_calls "" || return 1
+  pkg_reset btop rocm-smi-lib
+  run_pkg 'module_install btop' && pkg_calls "hwdata"
+}
+check "gpu names: existing btop installs get only missing packages, once, in both desktops (#590)" gpu_existing
+
+gpu_batch() {
+  local p
+  for p in floating tiling; do
+    pkg_reset
+    run_pkg 'desktop_profile_modules() { echo btop; }; profile_batch_repo_install "$TEST_PROFILE"' "TEST_PROFILE=$p" || return 1
+    pkg_calls "btop rocm-smi-lib hwdata" || return 1
+
+    pkg_reset
+    skip_btop=btop
+    run_pkg 'desktop_profile_modules() { echo btop; }; for m in $(desktop_wanted_modules "$TEST_PROFILE"); do module_install "$m"; done; profile_batch_repo_install "$TEST_PROFILE"' "TEST_PROFILE=$p"
+    local rc=$?
+    skip_btop=
+    (( rc == 0 )) && pkg_calls "" || return 1
+  done
+}
+check "gpu names: both desktop batch installs add the packages; a skipped btop stays untouched (#590)" gpu_batch
+
+gpu_dry() {
+  pkg_reset btop
+  run_pkg 'module_install btop' DEMIARCH_DRY_RUN=1 || return 1
+  pkg_calls "" || return 1
+  grep -qF 'would install from the repositories: rocm-smi-lib hwdata' "$pkgwork/out" || return 1
+  run_pkg 'module_install btop' DEMIARCH_SKIP_PACKAGES=1 && pkg_calls ""
+}
+check "gpu names: dry run shows the packages; dry run and skip-packages install nothing (#590)" gpu_dry
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

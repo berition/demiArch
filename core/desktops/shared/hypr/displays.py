@@ -34,6 +34,8 @@ import ctypes
 import datetime
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -1830,7 +1832,7 @@ def show_identify_overlays(plan, standalone=True):
     return 0
 
 
-def run_gui():
+def run_gui(host=None):
     try:
         import demiarch_gtk as dg
         import gi
@@ -1841,14 +1843,18 @@ def run_gui():
         print(f"displays.py: GTK3 is not available ({err}); use CLI commands instead", file=sys.stderr)
         return 1
 
-    lock_path = os.path.join(runtime_dir(), f"demiarch-displays-gui.{os.getuid()}.lock")
-    lock_fh = open(lock_path, "w", encoding="utf-8")
-    try:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return 0
+    # The combined Settings window (#661) embeds this panel as a page and keeps no lock,
+    # so the standalone window can still open beside it.
+    if host is None:
+        lock_path = os.path.join(runtime_dir(), f"demiarch-displays-gui.{os.getuid()}.lock")
+        lock_fh = open(lock_path, "w", encoding="utf-8")
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0
 
-    dg.init()
+    if host is None:
+        dg.init()
     pal = dg.palette()
     dg.add_extra_css(extra_displays_css(pal))
 
@@ -2111,8 +2117,10 @@ def run_gui():
             return True
 
     class DisplaysWindow:
-        def __init__(self):
-            self.win = dg.SettingsWindow("Displays", 1020, 700)
+        def __init__(self, host=None):
+            # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+            self.embedded = host is not None
+            self.win = host if self.embedded else dg.SettingsWindow("Displays", 1020, 700)
             self.live_monitors = []
             self.draft = {}
             self.draft_primary = None
@@ -2166,7 +2174,8 @@ def run_gui():
             # Monitor selector pill strip (includes disabled & mirrored outputs)
             self.selector_strip = Gtk.Box(spacing=6)
             canvas_card.pack_start(self.selector_strip, False, False, 0)
-            self.win.content.pack_start(canvas_card, False, False, 0)
+            if not self.embedded:
+                self.win.content.pack_start(canvas_card, False, False, 0)
 
             # Inspector card inside ScrolledWindow
             scroll = Gtk.ScrolledWindow()
@@ -2194,16 +2203,27 @@ def run_gui():
             insp_head.pack_end(self.primary_btn, False, False, 0)
             insp_card.pack_start(insp_head, False, False, 0)
 
-            grid = Gtk.Grid(column_spacing=16, row_spacing=10)
-            grid.set_column_homogeneous(True)
+            # Two label/control grids side by side, each taking half the width. A single
+            # four-column homogeneous grid gave every column the width of the widest one
+            # (the X/Y position spins), which made the window wider than a 1280px screen (#609).
+            grid = Gtk.Box(spacing=32, homogeneous=True)
+            grid_left = Gtk.Grid(column_spacing=16, row_spacing=10)
+            grid_right = Gtk.Grid(column_spacing=16, row_spacing=10)
+            grid.pack_start(grid_left, True, True, 0)
+            grid.pack_start(grid_right, True, True, 0)
 
             def _add_row(row, label_a, widget_a, label_b, widget_b):
                 la = Gtk.Label(label=label_a, xalign=0)
                 lb = Gtk.Label(label=label_b, xalign=0)
-                grid.attach(la, 0, row, 1, 1)
-                grid.attach(widget_a, 1, row, 1, 1)
-                grid.attach(lb, 2, row, 1, 1)
-                grid.attach(widget_b, 3, row, 1, 1)
+                for widget, label in ((widget_a, la), (widget_b, lb)):
+                    if getattr(widget, "demiarch_row_id", None):
+                        label.demiarch_row_id = widget.demiarch_row_id
+                widget_a.set_hexpand(True)
+                widget_b.set_hexpand(True)
+                grid_left.attach(la, 0, row, 1, 1)
+                grid_left.attach(widget_a, 1, row, 1, 1)
+                grid_right.attach(lb, 0, row, 1, 1)
+                grid_right.attach(widget_b, 1, row, 1, 1)
 
             self.res_combo = Gtk.ComboBoxText()
             self.res_combo.connect("changed", self.on_res_changed)
@@ -2226,6 +2246,7 @@ def run_gui():
             self.mirror_combo = Gtk.ComboBoxText()
             self.mirror_combo.connect("changed", self.on_mirror_changed)
             pos_box = Gtk.Box(spacing=6)
+            pos_box.demiarch_row_id = "displays-position"  # Settings window Advanced (#661)
             self.pos_x = Gtk.SpinButton.new_with_range(-16384, 16384, 10)
             self.pos_y = Gtk.SpinButton.new_with_range(-16384, 16384, 10)
             self.pos_x.connect("value-changed", self.on_pos_spin_changed)
@@ -2242,6 +2263,7 @@ def run_gui():
             self.vrr_combo.connect("changed", self.on_vrr_changed)
 
             self.bitdepth_combo = Gtk.ComboBoxText()
+            self.bitdepth_combo.demiarch_row_id = "displays-bitdepth"  # Settings window Advanced (#661)
             self.bitdepth_combo.append("8", "8-bit")
             self.bitdepth_combo.append("10", "10-bit")
             self.bitdepth_combo.connect("changed", self.on_bitdepth_changed)
@@ -2256,7 +2278,55 @@ def run_gui():
             _add_row(4, "Color / HDR", self.cm_combo, "HDR support", self.hdr_hint)
 
             insp_card.pack_start(grid, False, False, 0)
-            scroll.add(insp_card)
+            details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            if self.embedded:
+                details.pack_start(canvas_card, False, False, 0)
+            details.pack_start(insp_card, True, True, 0)
+            self.auto_hdr = None
+            self.auto_hdr_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            dg.style(self.auto_hdr_card, "demiarch-card")
+            details.pack_start(self.auto_hdr_card, False, False, 0)
+            hdr_title = dg.style(Gtk.Label(label="All displays", xalign=0), "displays-section-title")
+            self.auto_hdr_card.pack_start(hdr_title, False, False, 0)
+
+            self.auto_hdr_status = dg.style(Gtk.Label(label="", xalign=0), "displays-muted")
+            self.auto_hdr_status.set_line_wrap(True)
+            self.auto_hdr_status.set_no_show_all(True)
+
+            def auto_hdr_status(message, error=False):
+                self.auto_hdr_status.set_text(("Error: " if error else "") + message)
+                self.auto_hdr_status.show()
+
+            try:
+                here = os.path.dirname(os.path.realpath(__file__))
+                ui = sys.modules.get("common_settings_ui")
+                if ui is None:
+                    loader = importlib.machinery.SourceFileLoader(
+                        "common_settings_ui", os.path.join(here, "common-settings.py")
+                    )
+                    spec = importlib.util.spec_from_loader(loader.name, loader)
+                    ui = importlib.util.module_from_spec(spec)
+                    loader.exec_module(ui)
+                    sys.modules["common_settings_ui"] = ui
+                section = ui.CommonSettingsSection(
+                    ui.load_store(here), dg, Gtk, ui.DISPLAYS_SETTINGS, auto_hdr_status
+                )
+                section.build(self.auto_hdr_card)
+                self.auto_hdr = section
+                hdr_hint = dg.style(
+                    Gtk.Label(
+                        label="Automatic HDR applies immediately to all displays. "
+                        "A display set to HDR under Color / HDR stays in HDR.",
+                        xalign=0,
+                    ),
+                    "displays-muted",
+                )
+                hdr_hint.set_line_wrap(True)
+                self.auto_hdr_card.pack_start(hdr_hint, False, False, 0)
+            except (ImportError, OSError, ValueError, KeyError) as err:
+                auto_hdr_status(f"Automatic HDR setting is unavailable: {err}", True)
+            self.auto_hdr_card.pack_start(self.auto_hdr_status, False, False, 0)
+            scroll.add(details)
             self.win.content.pack_start(scroll, True, True, 0)
 
             # Footer action bar
@@ -2273,8 +2343,13 @@ def run_gui():
             footer.pack_end(self.discard_btn, False, False, 0)
             self.win.content.pack_end(footer, False, False, 0)
 
-            self.win.connect("delete-event", self.on_close)
-            self.win.connect("key-press-event", self.on_window_key)
+            if self.embedded:
+                # A page has no delete-event; it is destroyed with the combined window.
+                self.win.connect("destroy", self.on_page_destroy)
+                host.window.connect("key-press-event", self.on_window_key)
+            else:
+                self.win.connect("delete-event", self.on_close)
+                self.win.connect("key-press-event", self.on_window_key)
 
             self.reload_live()
             self.win.show_all()
@@ -2294,6 +2369,9 @@ def run_gui():
             self.rebuild_selector_strip()
             self.populate_inspector()
             self.update_dirty_state()
+            if self.auto_hdr is not None:
+                self.auto_hdr.refresh()
+                self.auto_hdr_card.set_sensitive(self._tx is None)
             self.canvas.queue_draw()
 
         def rebuild_selector_strip(self):
@@ -2615,6 +2693,8 @@ def run_gui():
                 self.status_label.set_text(f"Apply failed: {err}")
                 return
             self._tx = tx
+            # Changing automatic HDR reloads Hyprland, which would disturb the preview.
+            self.auto_hdr_card.set_sensitive(False)
             self._countdown_left = confirm_seconds()
             self.apply_btn.set_sensitive(False)
             self.discard_btn.set_sensitive(False)
@@ -2654,11 +2734,18 @@ def run_gui():
                 # Revert holds focus, so Space/Enter on a broken or black screen reverts.
                 self.revert_now_btn.grab_focus()
                 return self._confirm_popup
-            dlg = Gtk.Dialog(
-                title="Keep these display settings?",
-                transient_for=self.win,
-                modal=True,
-            )
+            # Embedded, the dialog belongs to the outer Settings window (host.window).
+            parent = getattr(self.win, "window", self.win)
+            if parent is self.win:
+                dlg = Gtk.Dialog(
+                    title="Keep these display settings?",
+                    transient_for=self.win,
+                    modal=True,
+                )
+            else:
+                # Embedded in Settings: keep non-modal so closing Settings reverts and closes immediately.
+                dlg = Gtk.Dialog(title="Keep these display settings?", modal=False)
+                dlg.set_transient_for(parent)
             dlg.set_destroy_with_parent(True)
             dg.style(dlg, "demiarch-settings")
             dlg.set_resizable(False)
@@ -2848,7 +2935,20 @@ def run_gui():
             Gtk.main_quit()
             return False
 
-    app_win = DisplaysWindow()
+        def revert_pending_preview(self):
+            """Revert an unconfirmed preview and stop its countdown."""
+            if self._tx is not None:
+                self.finish_safe_apply(keep=False)
+            else:
+                self._stop_countdown()
+                self._destroy_confirm_popup()
+
+        def on_page_destroy(self, *_args):
+            self.revert_pending_preview()
+
+    app_win = DisplaysWindow(host)
+    if host is not None:
+        return app_win
 
     def _on_quit_signal(_signum, _frame):
         # Revert an unconfirmed preview before exiting so a killed window never leaves it applied.
@@ -2861,11 +2961,12 @@ def run_gui():
 
     # SIGTERM exits promptly even when the main thread is blocked; the unconfirmed-preview
     # revert still runs first when the main loop can run it (#561).
-    dg.install_shutdown_signals(
-        on_shutdown=lambda: _on_quit_signal(None, None),
-        grace_seconds=2.0,
-        quit_loop=False,
-    )
+    if host is None:
+        dg.install_shutdown_signals(
+            on_shutdown=lambda: _on_quit_signal(None, None),
+            grace_seconds=2.0,
+            quit_loop=False,
+        )
     Gtk.main()
     return 0
 

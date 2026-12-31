@@ -466,33 +466,51 @@ run_lamp() {
   fi
 }
 
-# Wait briefly (at most ~600 ms) until the minimize overlay has painted its first frame over
+# Set _now_ms to current epoch milliseconds without forking on bash 5+ ($EPOCHREALTIME).
+_now_ms=0
+read_now_ms() {
+  local t=${EPOCHREALTIME:-} s ms
+  if [[ $t =~ ^([0-9]+)[.,]([0-9]{3}) ]]; then
+    s=${BASH_REMATCH[1]}
+    ms=${BASH_REMATCH[2]}
+    _now_ms=$(( 10#$s * 1000 + 10#$ms ))
+  else
+    _now_ms=$(date +%s%3N)
+  fi
+}
+
+# Wait up to TIMEOUT_MS (wall clock) for FILE to appear or PID to exit.
+# Uses a wall-clock deadline instead of counting fixed sleeps so fork/load overhead
+# cannot stretch the wait past TIMEOUT_MS (#315). Returns 0 only when FILE exists.
+wait_lamp_file() {
+  local file=$1 pid=$2 timeout_ms=$3 deadline
+  read_now_ms
+  deadline=$(( _now_ms + timeout_ms ))
+  while true; do
+    [[ -e $file ]] && return 0
+    if ! kill -0 "$pid" 2>/dev/null; then
+      [[ -e $file ]]
+      return
+    fi
+    read_now_ms
+    (( _now_ms >= deadline )) && return 1
+    sleep 0.02
+  done
+}
+
+# Wait briefly (at most 600 ms) until the minimize overlay has painted its first frame over
 # the still-visible window, or until it exits on fallback, so hiding the window does not
 # leave a blank gap. GTK startup alone can take well over 100 ms, so a shorter wait could
 # hide the window before the overlay maps (#481). Never waits longer than that.
 wait_lamp_ready() {
-  local ready=$1 pid=$2 n=0
-  while (( n < 60 )); do
-    [[ -e $ready ]] && return 0
-    kill -0 "$pid" 2>/dev/null || return 1
-    sleep 0.01
-    n=$(( n + 1 ))
-  done
-  return 1
+  wait_lamp_file "$1" "$2" 600
 }
 
-# Wait (at most ~3 s) until the restore overlay has painted its final frame, or until it
+# Wait (at most 3 s) until the restore overlay has painted its final frame, or until it
 # exits. Returns 0 only when the final frame is on screen. The default animation is 1000 ms
 # (up to 1200 ms), plus overlay startup, so the wait leaves comfortable slack (#481).
 wait_lamp_done() {
-  local done_file=$1 pid=$2 n=0
-  while (( n < 300 )); do
-    [[ -e $done_file ]] && return 0
-    kill -0 "$pid" 2>/dev/null || { [[ -e $done_file ]]; return; }
-    sleep 0.01
-    n=$(( n + 1 ))
-  done
-  return 1
+  wait_lamp_file "$1" "$2" 3000
 }
 
 # ── window borders in the captured frame (#495) ──────────────────────────────────────────
@@ -618,14 +636,45 @@ frame_args() {
   frame_flags=()
   [[ $frame =~ $FRAME_RE ]] || return 0
   IFS=, read -r -a f <<< "$frame"
+  # Border pads let magic-lamp.py keep the captured border width on screen (#558).
+  if [[ ${f[0]},${f[1]},${f[2]},${f[3]} != 0,0,0,0 ]]; then
+    frame_flags=(--border-pads "${f[0]},${f[1]},${f[2]},${f[3]}")
+  fi
   [[ ${f[4]} == 0 ]] && return 0
-  frame_flags=(--outer-rounding "${f[4]}" --rounding-power "${f[5]}")
+  frame_flags+=(--outer-rounding "${f[4]}" --rounding-power "${f[5]}")
   if [[ ${f[6]},${f[7]},${f[8]},${f[9]} != 0,0,0,0 ]]; then
     frame_flags+=(--corner-clip "${f[6]},${f[7]},${f[8]},${f[9]}")
   fi
   return 0
 }
 
+
+# show_restore_workspace ADDRESS DEST: before the restore funnel starts, switch the window's
+# monitor to DEST (the workspace the window comes back on) when that monitor shows another
+# workspace. The overlay is a layer surface on the monitor, so otherwise the funnel plays over
+# the workspace in view and only the final focus switches (#564). Switching with the workspace
+# dispatcher posts the workspace event the bar follows. Does nothing when DEST is already in
+# view, unknown, or special. hyprctl dispatch returns once the switch is applied.
+show_restore_workspace() {
+  local address=$1 dest=$2 mon_id shown
+  [[ $dest =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $dest != special* ]] || return 0
+  mon_id=$(field "$address" '.monitor // empty')
+  if [[ $mon_id =~ ^-?[0-9]+$ ]]; then
+    shown=$(hyprctl monitors -j 2>/dev/null | jq -r --argjson id "$mon_id" '
+      if type != "array" then empty else .[] | select(.id == $id) | .activeWorkspace.name // empty end' 2>/dev/null)
+  fi
+  [[ -n ${shown:-} ]] || shown=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.name // empty')
+  [[ -n $shown && $shown != "$dest" ]] || return 0
+  # A bare non-numeric selector such as "next" or "empty" is relative in Hyprland; name: picks
+  # the workspace with that name.
+  [[ $dest =~ ^[0-9]+$ ]] || dest=name:$dest
+  # The switch can warp the pointer (another monitor, or warp_on_change_workspace), so keep
+  # it in place for --keep-cursor. Nothing saves the pointer earlier in restore, so this does
+  # not nest with the save around the final focus, which happens after the animation (#539).
+  save_cursor
+  dispatch "hl.dsp.focus({ workspace = \"$dest\" })"
+  restore_cursor
+}
 
 # ── actions ──────────────────────────────────────────────────────────────────────────────
 minimize() {
@@ -738,6 +787,8 @@ restore() {
     fi
     ws_id=$(window_workspace_id "$address")
     if [[ -n $rect ]]; then
+      # Play the funnel on the window's own workspace, not the one in view (#564).
+      [[ $ws == special:minimized ]] || show_restore_workspace "$address" "$ws"
       mkdir -p "$lamp_dir" 2>/dev/null || true
       done_file=$lamp_dir/done-$address
       hold_file=$lamp_dir/hold-$address

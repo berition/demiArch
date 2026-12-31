@@ -366,7 +366,7 @@ check "wallpaper.sh set: image runs matugen on the image and starts swaybg" \
 reset_mock
 bash "$wp" set "$lib/enabled/neon-loop.mov"
 check "wallpaper.sh set: .mov video extracts frame for matugen and plays via mpvpaper" \
-  'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
+  'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop quiet ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
 
 mkdir -p "$work/bin-nompv"
 for t in hyprctl matugen swaybg ffmpeg notify-send sleep; do
@@ -457,11 +457,45 @@ check "apply failure: a renderer that does not start fails, keeps the old one an
 # Closing the caller (its whole process group) must not abort the switch.
 reset_mock
 setsid bash -c "bash '$wp' set '$lib/My Space Pic.png'" & caller=$!
-/bin/sleep 0.15
+# Wait until the new renderer is up, so the kill lands while the switch is still settling.
+mid_start=$(date +%s%N)
+mid_deadline_ms=8000
+mid_seen=no
+while :; do
+  if renderer_args swaybg | grep -q "My Space Pic.png"; then mid_seen=yes; break; fi
+  mid_waited=$(( ($(date +%s%N) - mid_start) / 1000000 ))
+  (( mid_waited >= mid_deadline_ms )) && break
+  /bin/sleep 0.05
+done
 kill -TERM -- "-$caller" 2>/dev/null
-/bin/sleep 1.5
-check "apply bug: killing the caller mid-switch still finishes the switch"  \
-  '[[ $(cat "$XDG_STATE_HOME/demiarch/wallpaper-current") == "$lib/My Space Pic.png" ]] && renderer_args swaybg | grep -q "My Space Pic.png" && [[ $(renderers) == 1 ]]'
+finish_start=$(date +%s%N)
+finish_deadline_ms=8000
+finish_ok=no
+current=
+sway=
+n=
+while :; do
+  current=$(cat "$XDG_STATE_HOME/demiarch/wallpaper-current" 2>/dev/null || true)
+  sway=$(renderer_args swaybg || true)
+  n=$(renderers)
+  if [[ $current == "$lib/My Space Pic.png" ]] && grep -q "My Space Pic.png" <<< "$sway" && [[ $n == 1 ]]; then
+    finish_ok=yes
+    break
+  fi
+  finish_waited=$(( ($(date +%s%N) - finish_start) / 1000000 ))
+  (( finish_waited >= finish_deadline_ms )) && break
+  /bin/sleep 0.05
+done
+finish_waited=$(( ($(date +%s%N) - finish_start) / 1000000 ))
+if [[ $finish_ok == yes ]]; then
+  check "apply bug: killing the caller mid-switch still finishes the switch" true
+else
+  printf 'FAIL %s\n' "apply bug: killing the caller mid-switch still finishes the switch"
+  printf '     expected wallpaper-current and one swaybg showing %s\n' "$lib/My Space Pic.png"
+  printf '     saw wallpaper-current=%s renderers=%s swaybg=%s\n' "${current:-<missing>}" "${n:-?}" "${sway:-<none>}"
+  printf '     waited %s ms (deadline %s ms); mid-switch renderer seen=%s\n' "$finish_waited" "$finish_deadline_ms" "$mid_seen"
+  failed=$(( failed + 1 ))
+fi
 kill_renderers
 
 # ─────────────────────────────────────────────────── GTK3 gallery model (#46) ──

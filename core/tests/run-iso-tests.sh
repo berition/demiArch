@@ -40,6 +40,7 @@ prepare() {
   LIVE_PLAIN=${LIVE_PLAIN:-1}
   LIVE_LOG=$work/live.log LIVE_INSTALL_LOG=$work/install.log
   LIVE_BASE_URL=file://$work/site LIVE_RELEASES_URL=file://$work/releases.json
+  LIVE_LATEST_URL=file://$work/no-latest.json
   export DEMIARCH_LIVE_BUNDLED_DIR=$work/bundled
   LIVE_SYSNET=$work/net
   DEMIARCH_IWD_STATE_DIR=$work/iwd
@@ -982,6 +983,139 @@ check "failure: full-screen run shows captured installer output" full_screen_fai
 check "failure: full-screen run keeps visible output until Enter" full_screen_failure_keeps_visible_output_until_enter
 check "failure: full-screen success does not pause" full_screen_success_does_not_pause_for_a_failure
 check "failure: plain run does not add a pause" plain_failure_does_not_add_a_pause
+
+# ───────────────────────────────────────────── guided installer terminal after the handoff ──
+# Since the "Getting demiArch" handoff page, install.sh runs with its output sent to the
+# install log, so its standard output is a file. The guided installer must still use the
+# full-screen pages on the real terminal (it used to fall back to plain questions, whose
+# prompt went only to the log, and tty1 stayed on "Getting demiArch").
+# The fake bootstrap behaves like the real one: it prints plain download text, then starts
+# core/install.sh with standard input from /dev/tty. The stub core/install.sh records what
+# it sees and, like the real guided installer, draws through wizard.sh and writes the
+# "All done" line to the install log once the install runs.
+tty_bootstrap() {
+  mkdir -p "$work/bundled/core/lib" "$work/core"
+  cp "$repo/core/lib/wizard.sh" "$work/core/wizard.sh"
+  cat > "$work/core/install.sh" <<SCRIPT
+#!/usr/bin/env bash
+# Stub core/install.sh: record the terminal it was given, draw one guided page, finish.
+{
+  printf 'stdin_tty='; [[ -t 0 ]] && echo yes || echo no
+  printf 'stdout_tty='; [[ -t 1 ]] && echo yes || echo no
+  printf 'tui_in=%s\n' "\${DEMIARCH_TUI_IN:-}"
+  printf 'args=%s\n' "\$*"
+} > "$work/core.seen"
+echo "CORE-PLAIN-OUTPUT should not be drawn over the pages"
+# shellcheck source=/dev/null
+source "$work/core/wizard.sh"
+if [[ -z \${NO_TUI_STUB:-} ]] && wiz_available; then
+  echo guided > "$work/core.mode"
+  wiz_init
+  WIZ_STEPS=(Welcome Drive Review Install Done)
+  wiz_message Welcome "CORE-GUIDED-PAGE" "The guided installer is on the terminal." "Continue" || true
+  # The install itself: output goes to the install log, as wiz_install_begin does.
+  printf '\n==> All done. Remove the USB stick, then type  reboot  to start your new system.\n' \
+    >> "${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}"
+  wiz_leave
+else
+  echo plain > "$work/core.mode"
+  # Plain mode prints its progress on standard output, which is the install log here.
+  printf '\n==> All done. Remove the USB stick, then type  reboot  to start your new system.\n'
+  printf 'Install onto this drive? Everything on it will be erased. [y/N]: ' >&2
+  read -r -t 5 _ < /dev/tty || true
+fi
+exit 0
+SCRIPT
+  cat > "$work/bundled/install.sh" <<SCRIPT
+#!/usr/bin/env bash
+main() {
+  local -r release_tag=v9.9.9
+  cp "$work/typescript" "$work/typescript.at-start" 2>/dev/null || : > "$work/typescript.at-start"
+  echo "BOOTSTRAP-PLAIN-OUTPUT downloading tarball"
+  echo "BOOTSTRAP-STDERR unpacking" >&2
+  printf '%s\n' "\$*" > "$work/installer.ran"
+  local plain=''
+  for a in "\$@"; do case \$a in --plain|--yes|--dry-run) plain=1 ;; esac; done
+  if { : < /dev/tty; } 2>/dev/null; then
+    NO_TUI_STUB=\$plain bash "$work/core/install.sh" "\$@" < /dev/tty
+  else
+    NO_TUI_STUB=\$plain bash "$work/core/install.sh" "\$@" < /dev/null
+  fi
+}
+main "\$@"
+SCRIPT
+  refresh_bundled
+}
+
+# tty_live_run OUTFILE [ARGS...]: demiarch-live on a real pseudo-terminal, full-screen pages,
+# no DEMIARCH_TUI_IN/OUT hooks, with Enter pressed a few times (welcome, the stub's page,
+# the exit menu's Reboot).
+tty_live_run() {
+  local typescript=$1; shift
+  local driver=$work/tty-driver.sh
+  cat > "$driver" <<DRIVER
+source "$live"
+$(declare -f prepare)
+work=$(printf '%q' "$work") fixtures=$(printf '%q' "$fixtures")
+prepare
+LIVE_PLAIN=0
+live_main $( (( $# )) && printf "%q " "$@")
+DRIVER
+  rm -f "$work/core.seen" "$work/core.mode" "$work/installer.ran" "$DEMIARCH_INSTALL_LOG"
+  : > "$typescript"
+  ( sleep 1; printf '\r'; sleep 1.5; printf '\r'; sleep 1.5; printf '\r'; sleep 3 ) \
+    | timeout 30 script -qefc "stty rows 30 cols 100; bash $(printf '%q' "$driver")" "$typescript" \
+    > /dev/null 2>&1 || true
+}
+
+tty_screen() {
+  sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$1" | tr '\r' '\n'
+}
+
+keep_tui_gives_the_guided_installer_the_terminal() {
+  reset_site; tty_bootstrap
+  tty_live_run "$work/typescript"
+  [[ -f $work/core.mode ]] || return 1
+  [[ $(cat "$work/core.mode") == guided ]] \
+    && grep -qF 'CORE-GUIDED-PAGE' <(tty_screen "$work/typescript") \
+    && ! grep -qF 'Install onto this drive?' "$DEMIARCH_INSTALL_LOG"
+}
+
+keep_tui_still_detects_a_finished_install() {
+  reset_site; tty_bootstrap
+  tty_live_run "$work/typescript"
+  grep -qF 'All done. Remove the USB stick' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF 'demiArch is installed' <(tty_screen "$work/typescript")
+}
+
+keep_tui_keeps_the_bootstrap_download_in_the_log() {
+  reset_site; tty_bootstrap
+  tty_live_run "$work/typescript"
+  tty_screen "$work/typescript.at-start" > "$work/at-start.txt"
+  grep -qF 'Getting demiArch' "$work/at-start.txt" \
+    && grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' "$DEMIARCH_INSTALL_LOG" \
+    && grep -qF 'BOOTSTRAP-STDERR' "$DEMIARCH_INSTALL_LOG" \
+    && ! grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' <(tty_screen "$work/typescript") \
+    && ! grep -qF 'CORE-PLAIN-OUTPUT' <(tty_screen "$work/typescript")
+}
+
+keep_tui_leaves_a_plain_installer_plain() {
+  reset_site; tty_bootstrap
+  tty_live_run "$work/typescript" -- --plain
+  [[ -f $work/core.mode ]] && [[ $(cat "$work/core.mode") == plain ]] \
+    && grep -qF -- '--plain' "$work/core.seen" \
+    && ! grep -q '^tui_in=.' "$work/core.seen" \
+    && grep -qF 'BOOTSTRAP-PLAIN-OUTPUT' <(tty_screen "$work/typescript")
+}
+
+check "tty: guided installer after the handoff uses the full-screen pages" \
+  keep_tui_gives_the_guided_installer_the_terminal
+check "tty: a finished guided install is still reported as installed" \
+  keep_tui_still_detects_a_finished_install
+check "tty: the bootstrap download still goes to the log behind the handoff page" \
+  keep_tui_keeps_the_bootstrap_download_in_the_log
+check "tty: --plain after the live pages still runs the plain installer" \
+  keep_tui_leaves_a_plain_installer_plain
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

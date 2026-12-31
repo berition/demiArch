@@ -240,7 +240,14 @@ fresh_daemons_left_alone() {
     alive "$pid" || { echo "fresh pid $pid was stopped"; cat "$FAKE/out" "$FAKE/hyprctl-calls"; return 1; }
   done
   ! grep -q 'restarted the' "$FAKE/out" || { cat "$FAKE/out"; return 1; }
-  [[ $(dispatched) == 3 ]] || { cat "$FAKE/hyprctl-calls"; return 1; }
+  # The only dispatches are the usual bar restart and the watcher starts: the config error
+  # watcher, the notification clearance watcher (#384) and the sound output watcher (#605).
+  # Each watcher exits on its single-instance lock when it is already running.
+  local expected='bar\.sh restart|config-errors\.sh watch|notification-clearance\.py watch|sound\.sh watch'
+  [[ $(dispatched) == 4 ]] || { echo "expected 4 dispatches, got $(dispatched)"; cat "$FAKE/hyprctl-calls"; return 1; }
+  if grep 'hl.dsp.exec_cmd' "$FAKE/hyprctl-calls" | grep -qvE "$expected"; then
+    echo "unexpected dispatch:"; cat "$FAKE/hyprctl-calls"; return 1
+  fi
 }
 
 failed_restart_is_recorded() {

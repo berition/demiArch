@@ -18,11 +18,16 @@
 #   wallpaper.sh screen       take the colors from a picture of the screen (Super+Alt+C)
 #   wallpaper.sh colors FILE  take the colors from one picture or video
 #   wallpaper.sh theme        run matugen again on the wallpaper shown last (demiarch rebuild)
+#   wallpaper.sh restore      show the current wallpaper again if a monitor has no wallpaper surface (#611)
+#   wallpaper.sh watch        watch for monitors reconnecting and restore a missing wallpaper (#611)
 #   wallpaper.sh migrate      move ~/Pictures/wallpapers and saved wallpaper paths to ~/Pictures/Wallpapers (#457)
 #   wallpaper.sh scheme       print the matugen color scheme in use (scheme-fruit-salad by default)
 #   wallpaper.sh scheme NAME  save a color scheme and re-theme the active wallpaper with it
 #                             (NAME is scheme-vibrant, or vibrant, Vibrant, tonal_spot, ...)
 #   wallpaper.sh schemes      list the supported matugen color schemes
+#   wallpaper.sh rotation-images
+#                             print the pictures in rotation, separated by NUL bytes (no videos);
+#                             changes nothing
 #   wallpaper.sh browser      tell a running Brave Origin about a new toolbar color (matugen runs it)
 #
 # Wallpapers live in ~/Pictures/Wallpapers (pictures, or .mp4/.mov/.webm/.mkv videos when mpvpaper
@@ -41,7 +46,7 @@ folder=${WALLPAPER_DIR:-$pictures/Wallpapers}
 default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
-mkdir -p "$state" "$cache"
+[[ ${1:-} == rotation-images ]] || mkdir -p "$state" "$cache"
 
 # One wallpaper change at a time (#160). A swap, a Wallpaper Manager apply, login, and the
 # recolor at the end of demiarch update (theme) can overlap. Without a lock, two switches each
@@ -288,6 +293,34 @@ collect_all() {
   all=("${uniq[@]}")
 }
 
+# rotation_images: the still pictures that next rotates, as NUL-separated real paths (#599).
+# Read only: no lock, no migration, and the rotation queue is left alone.
+rotation_images() {
+  local dir=${folder%/} mode f real seen=$'\n'
+  local -a all=()
+  [[ -n $dir ]] || dir=/
+  # Before the folder migration, read the old library without moving it.
+  if [[ -z ${WALLPAPER_DIR:-} && ! -e $dir && -d ${pictures%/}/wallpapers ]]; then
+    dir=${pictures%/}/wallpapers
+  fi
+  mode=$(wallpaper_mode)
+  if [[ $mode == on ]]; then
+    collect_all "$dir"
+  elif [[ $mode == custom && -d $dir/enabled ]]; then
+    collect_media "$(rotation_dir "$dir")"
+  fi
+  for f in "${all[@]}"; do
+    [[ -f $f && -r $f ]] || continue
+    is_video "$f" && continue
+    real=$(realpath -- "$f" 2>/dev/null) || continue
+    is_video "$real" && continue
+    [[ $seen == *$'\n'"$real"$'\n'* ]] && continue
+    seen+=$real$'\n'
+    printf '%s\0' "$real"
+  done
+  return 0
+}
+
 # pick DIR: the next wallpaper. One queue per folder; a finished round starts again, never
 # with the wallpaper shown last.
 pick() {
@@ -322,7 +355,7 @@ pick() {
 # renderer_pids: the wallpaper renderers of this user (swaybg for pictures, mpvpaper for videos).
 renderer_pids() {
   local pid cmdline first second
-  for pid in $(pgrep -u "$(id -u)" 2>/dev/null | sort -n); do
+  for pid in $(pgrep -u "$(id -u)" -f 'swaybg|mpvpaper' 2>/dev/null | sort -n); do
     cmdline=$( (tr "\0" "\n" < "/proc/$pid/cmdline") 2>/dev/null ) || continue
     first=${cmdline%%$'\n'*}; first=${first##*/}
     second=''
@@ -343,6 +376,8 @@ launch() {
   (
   trap - HUP INT TERM PIPE
   exec 9>&- 2>/dev/null || true
+  # The monitor watcher holds its single-instance lock on fd 8 (#611).
+  exec 8>&- 2>/dev/null || true
   if [[ -z ${WALLPAPER_NO_SYSTEMD:-} ]] && command -v systemd-run >/dev/null \
       && [[ -n ${XDG_RUNTIME_DIR:-} && -S $XDG_RUNTIME_DIR/systemd/private ]]; then
     systemd-run --user --quiet --collect "$@" >/dev/null 2>&1 && return 0
@@ -383,7 +418,7 @@ show() {
   old=$(renderer_pids)
   wait_for_monitor
   if is_video "$file" && command -v mpvpaper >/dev/null; then
-    launch mpvpaper -p -o "no-audio loop" ALL "$file"
+    launch mpvpaper -p -o "no-audio loop quiet" ALL "$file"
   else
     if is_video "$file"; then
       # No mpvpaper: a video shows its first frame. Extract into a temp file first, so a video
@@ -429,6 +464,164 @@ show() {
     trap - HUP INT TERM PIPE
   fi
   return $rc
+}
+
+# Monitor reconnect (#611): turning a monitor off disconnects its output. Hyprland then sends
+# "closed" to the layer surfaces on it (Hyprland 0.57.2 Monitor.cpp onDisconnect), and mpvpaper
+# 1.9 drops that output (main.c layer_surface_closed / handle_global_remove) but keeps running
+# and playing. When the monitor comes back, the mpvpaper process is still alive while
+# hyprctl layers has no mpvpaper surface, so checking the process misses this. Watch Hyprland's
+# event socket for monitor-added events and show the current wallpaper again when a monitor
+# has no wallpaper surface, without advancing the rotation and without re-theming.
+
+# wallpaper_surface_missing: exit 0 when at least one enabled monitor has no wallpaper on its
+# background layer (namespace "mpvpaper" for videos, "wallpaper" for swaybg pictures), 1 when
+# every enabled monitor has one, 2 when that cannot be told (no hyprctl, bad output, no
+# enabled monitor).
+wallpaper_surface_missing() {
+  command -v hyprctl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 2
+  python3 - <<'PY'
+import json
+import subprocess
+import sys
+
+
+def load(*args):
+    try:
+        out = subprocess.run(["hyprctl", "-j", *args], capture_output=True, timeout=5, check=False)
+        return json.loads(out.stdout or b"null")
+    except Exception:
+        return None
+
+
+monitors = load("monitors")
+layers = load("layers")
+if not isinstance(monitors, list) or not isinstance(layers, dict):
+    sys.exit(2)
+enabled = [m.get("name") for m in monitors if isinstance(m, dict) and not m.get("disabled")]
+enabled = [n for n in enabled if isinstance(n, str)]
+if not enabled:
+    sys.exit(2)
+for name in enabled:
+    levels = (layers.get(name) or {}).get("levels") or {}
+    background = levels.get("0") or []
+    namespaces = {item.get("namespace") for item in background if isinstance(item, dict)}
+    if not namespaces & {"mpvpaper", "wallpaper"}:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# restore_missing: show the wallpaper recorded as current again (the demiArch default when
+# nothing usable is recorded, as refresh_active does) if a monitor has no wallpaper surface.
+# show() starts the new renderer before stopping the old one, so a leftover mpvpaper that lost
+# its surface is replaced. The rotation queue is not touched.
+restore_missing() {
+  local file
+  wallpaper_surface_missing || return 0
+  lock_wallpaper
+  # Check again under the lock: a wallpaper change may have finished meanwhile.
+  wallpaper_surface_missing || return 0
+  file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+  if [[ -z $file || ! -f $file || ! -r $file ]]; then
+    file=$default
+  fi
+  [[ -f $file && -r $file ]] || return 0
+  show "$file"
+}
+
+# watch_events: print "check" shortly after each monitor-added event on Hyprland's event
+# socket, so the new monitor has time to settle. Ends when Hyprland closes the socket.
+watch_events() {
+  python3 - "$1" <<'PY'
+import selectors
+import socket
+import sys
+import time
+
+SETTLE = 1.5
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    sock.connect(sys.argv[1])
+except OSError:
+    sys.exit(0)
+sock.setblocking(False)
+sel = selectors.DefaultSelector()
+sel.register(sock, selectors.EVENT_READ)
+buf = b""
+deadline = None
+while True:
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    events = sel.select(timeout)
+    if deadline is not None and time.monotonic() >= deadline:
+        deadline = None
+        print("check", flush=True)
+    if not events:
+        continue
+    try:
+        chunk = sock.recv(65536)
+    except BlockingIOError:
+        continue
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        if line.startswith((b"monitoradded>>", b"monitoraddedv2>>")):
+            deadline = time.monotonic() + SETTLE
+PY
+}
+
+# watch: one watcher per user session. Started by start (login) and theme (the recolor at the
+# end of demiarch update / rebuild), so an updated install gets it without logging in again.
+watch_lock_file() {
+  printf '%s/wallpaper-watch.lock' "$state"
+}
+
+watch_running() {
+  local lock
+  command -v flock >/dev/null 2>&1 || return 1
+  lock=$(watch_lock_file)
+  [[ -e $lock ]] || return 1
+  (
+    exec 8>>"$lock" 2>/dev/null || exit 1
+    ! flock -n 8
+  )
+}
+
+watch() {
+  local sig=${HYPRLAND_INSTANCE_SIGNATURE:-} sock lock watch_pid="" event
+  # launch closes fd 9 too; make sure a watcher started any other way cannot keep the
+  # wallpaper lock for the whole session.
+  exec 9>&-
+  [[ -n $sig && -n ${XDG_RUNTIME_DIR:-} ]] || return 0
+  sock=${XDG_RUNTIME_DIR}/hypr/${sig}/.socket2.sock
+  [[ -S $sock ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  if command -v flock >/dev/null 2>&1; then
+    lock=$(watch_lock_file)
+    exec 8>"$lock" || return 0
+    flock -n 8 || return 0
+  fi
+  # Keep fd 8 only in this watcher process and stop the socket reader on exit.
+  exec 7< <(watch_events "$sock" 8>&-)
+  watch_pid=$!
+  trap '[[ -n ${watch_pid:-} ]] && kill "$watch_pid" 2>/dev/null || true' EXIT INT TERM
+  while read -r -u 7 event; do
+    # Run each restore in a subshell so fd 9 is closed on every exit path, while the
+    # watcher keeps running. Renderers and other detached children close fd 9 themselves.
+    [[ $event == check ]] && ( restore_missing 8>&- )
+  done
+  exec 7<&-
+  wait "$watch_pid" 2>/dev/null || true
+  return 0
+}
+
+start_watch() {
+  local self
+  watch_running && return 0
+  self=$(realpath "$0" 2>/dev/null) || self=$0
+  launch bash "$self" watch 9>&-
 }
 
 # apply FILE: show FILE, then take its colors. Signals stay ignored across both phases so a
@@ -630,7 +823,7 @@ migrate_wallpapers_dir() {
 }
 
 case ${1:-next} in
-  start|next|set|screen|colors|theme|migrate) lock_wallpaper ;;
+  start|next|set|screen|colors|theme|migrate|restore) lock_wallpaper ;;
 esac
 
 case ${1:-next} in
@@ -669,7 +862,8 @@ case ${1:-next} in
       # No default either: give the desktop a moment to draw, then use the screen.
       sleep 2
       screen
-    fi ;;
+    fi
+    start_watch ;;
   next)    migrate_wallpapers_dir
            next "${2:-$folder}" ;;
   set)     [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} set FILE" >&2; exit 1; }
@@ -681,9 +875,13 @@ case ${1:-next} in
   theme)   migrate_wallpapers_dir
            file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null)
            [[ -f $file && -r $file ]] || file=$default
-           [[ -f $file ]] && colors "$file" ;;
+           [[ -f $file ]] && colors "$file"
+           start_watch ;;
   migrate) migrate_wallpapers_dir ;;
+  restore) restore_missing ;;
+  watch)   watch ;;
   scheme)  shift; scheme_command "$@" ;;
+  rotation-images) rotation_images ;;
   schemes) printf '%s\n' "${color_schemes[@]}" ;;
-  *)       sed -n '2,26p' "$0" >&2; exit 1 ;;
+  *)       sed -n '2,31p' "$0" >&2; exit 1 ;;
 esac

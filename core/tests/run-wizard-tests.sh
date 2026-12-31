@@ -9,6 +9,7 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # shellcheck disable=SC2329
 set -euo pipefail
+unset DEMIARCH_EXTRA_APPS
 unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DISKS DEMIARCH_HOSTNAME DEMIARCH_USER \
   DEMIARCH_PASSWORD DEMIARCH_TIMEZONE DEMIARCH_LOCALE DEMIARCH_KEYMAP DEMIARCH_PROFILE \
   DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN DEMIARCH_FULLNAME
@@ -48,6 +49,10 @@ run_wizard() {
 HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
 # Desktop (floating), apps (all on), review (looks good), then "Show me the plan".
 HAPPY+="$ENTER$ENTER$ENTER"'j'"$ENTER"
+# The apps page is taller than one screen: move down through every app, then back to the first.
+apps_down=$(printf '%31s' ''); apps_down=${apps_down// /j}
+apps_up=$(printf '%31s' ''); apps_up=${apps_up// /k}
+APPS_SCROLL="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER$apps_down$apps_up$ENTER$ENTER"'j'"$ENTER"
 screen_has() { grep -qF -- "$1" "$work/screens.txt"; }
 out_has()    { grep -qF -- "$1" "$work/stdout.txt"; }
 
@@ -162,7 +167,8 @@ minimal_can_be_chosen() {
 apps_page_untick_leaves_the_app_out() {
   # On the apps page move to Files and untick it with Space.
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop: floating
-  keys+="jj ${ENTER}"                                     # apps: untick Files, continue
+  keys+="jjjjjjjj ${ENTER}"
+  keys+="j${ENTER}"                                       # warning: continue with Files empty
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
   (( status == 0 )) && screen_has 'Which apps should come with the desktop?' \
@@ -731,12 +737,241 @@ PY
 
   check "desktop progress follows the desktop parts and names AUR builds" desktop_progress_follows_desktop_parts
   check "desktop progress without the profiles keeps plain package progress" desktop_progress_without_profiles_keeps_package_progress
+  # pacman writing to the log file (not a terminal) prints " <pkg> downloading..." and
+  # "installing <pkg>..." instead of progress bars and "(N/M)" counters (#600).
+  progress_reads_non_terminal_pacman_output() {
+    local log=$work/nonterminal.log before
+    printf '%s\n' '==> Installing the base system' 'Packages (4) a b c d' \
+      'Total Download Size:   100.00 MiB' ':: Retrieving packages...' \
+      ' a-1-1-x86_64 downloading...' ' b-1-1-x86_64 downloading...' > "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Downloading b-1-1-x86_64' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( WIZ_DL_ACTIVE == 1 && WIZ_DL_TOTAL == 104857600 && WIZ_DL_FILES == 2 && WIZ_DL_PKGS == 4 )) \
+      || { echo "  dl active=$WIZ_DL_ACTIVE total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES pkgs=$WIZ_DL_PKGS"; return 1; }
+    before=$WIZ_STAGE_FRAC
+    printf '%s\n' ':: Processing package changes...' 'installing a...' 'upgrading b...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (2/4): upgrading b' && $WIZ_DL_ACTIVE == 0 ]] \
+      || { echo "  sub [$WIZ_SUBSTEP] active=$WIZ_DL_ACTIVE"; return 1; }
+    (( WIZ_STAGE_FRAC == 68 && WIZ_STAGE_FRAC > before )) || { echo "  frac $WIZ_STAGE_FRAC"; return 1; }
+    printf '%s\n' 'installing c...' 'installing d...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (4/4): installing d' && $WIZ_STAGE_FRAC == 88 ]] \
+      || { echo "  sub [$WIZ_SUBSTEP] frac $WIZ_STAGE_FRAC"; return 1; }
+  }
+
+  # Downloads are measured from the package cache once a second, and a sub-step that stays
+  # the same shows how long it has been running.
+  progress_follows_download_bytes_in_the_cache() {
+    local cache=$work/dl-cache log=$work/dl.log first second
+    mkdir -p "$cache"
+    DEMIARCH_PACMAN_CACHE_DIR=$cache
+    WIZ_STATE_FILE=$work/dl.state
+    printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+    head -c 3000000 /dev/zero > "$cache/old.pkg.tar.zst"
+    printf '%s\n' '==> Installing the base system' 'Packages (4) a b c d' \
+      'Total Download Size:   100.00 MiB' ':: Retrieving packages...' > "$log"
+    WIZ_LOG=$log
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    first=$WIZ_STAGE_FRAC
+    sleep 1
+    head -c 50000000 /dev/zero > "$cache/a.pkg.tar.zst.part"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    second=$WIZ_STAGE_FRAC
+    [[ $WIZ_SUBSTEP == 'Downloading packages: '*' of 100.0 MiB, '*'MiB/s'* ]] \
+      || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    (( second > first && second <= 42 )) || { echo "  frac $first -> $second"; return 1; }
+    # The install that follows is not reported as a download.
+    printf '%s\n' ':: Processing package changes...' 'installing a...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    [[ $WIZ_SUBSTEP == 'Package (1/4): installing a' ]] || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+    # Same sub-step for a while: say it is still working.
+    awk -v t="$(( $(date +%s) - 30 ))" 'NR == 1 { $6 = t } { print }' "$WIZ_STATE_FILE.live" > "$WIZ_STATE_FILE.live.new"
+    mv "$WIZ_STATE_FILE.live.new" "$WIZ_STATE_FILE.live"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    unset DEMIARCH_PACMAN_CACHE_DIR
+    [[ $WIZ_SUBSTEP == 'Package (1/4): installing a (still working, 30s)' ]] \
+      || { echo "  sub [$WIZ_SUBSTEP]"; return 1; }
+  }
+
+  # A long pacstrap log keeps the totals, download id and counts of its whole stage. The
+  # stage starts where the installer records it, after the previous stage's log lines.
+  progress_keeps_long_base_transaction() (
+    local log=$work/base-long.log stage_line idx pct tick id n
+    WIZ_LOG=$log
+    WIZ_STATE_FILE=$work/base-long.state
+    WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+    printf '0 0 0 1\n' > "$WIZ_STATE_FILE"
+    printf '%s\n' '==> Erasing and partitioning' 'Packages (2) olda oldb' \
+      'Total Download Size: 999.00 MiB' 'installing olda...' > "$log"
+    wiz_draw_progress() { :; }
+    wiz_stage_set 'Installing the base system'
+    read -r idx pct tick stage_line < "$WIZ_STATE_FILE"
+    (( stage_line > 1 )) || { echo "  start line $stage_line"; return 1; }
+    printf '\n==> Installing the base system\n==> Creating install root at /mnt\n' >> "$log"
+    printf '\033[1;32mPackages (200)\033[0m pkg1 pkg2\n' >> "$log"
+    printf '%s\n' 'Total Download Size:   100.00 MiB' 'Total Installed Size:   400.00 MiB' \
+      ':: Retrieving packages...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    id=$WIZ_DL_ID
+    [[ $id == base-1 && $WIZ_DL_TOTAL == 104857600 ]] \
+      || { echo "  initial id=$id total=$WIZ_DL_TOTAL"; return 1; }
+    {
+      for (( n = 1; n <= 200; n++ )); do printf ' pkg%s-1-1-x86_64 downloading...\n' "$n"; done
+    } >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_DL_ACTIVE == 1 && $WIZ_DL_ID == "$id" && $WIZ_DL_TOTAL == 104857600 \
+      && $WIZ_DL_FILES == 200 && $WIZ_DL_PKGS == 200 \
+      && $WIZ_SUBSTEP == 'Downloading pkg200-1-1-x86_64' ]] \
+      || { echo "  id=$WIZ_DL_ID total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES pkgs=$WIZ_DL_PKGS sub [$WIZ_SUBSTEP]"; return 1; }
+    {
+      printf '%s\n' ':: Processing package changes...'
+      for (( n = 1; n <= 150; n++ )); do printf 'installing pkg%s...\n' "$n"; done
+    } >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_SUBSTEP == 'Package (150/200): installing pkg150' && $WIZ_DL_ACTIVE == 0 && $WIZ_STAGE_FRAC == 78 ]] \
+      || { echo "  sub [$WIZ_SUBSTEP] frac $WIZ_STAGE_FRAC"; return 1; }
+
+    # A later transaction gets its own id, which also stays the same after many downloads.
+    {
+      printf '%s\n' 'Packages (150) more' 'Total Download Size: 20.00 MiB' ':: Retrieving packages...'
+      for (( n = 1; n <= 130; n++ )); do printf ' more%s downloading...\n' "$n"; done
+    } >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_DL_ID == base-2 && $WIZ_DL_TOTAL == 20971520 && $WIZ_DL_FILES == 130 && $WIZ_DL_PKGS == 150 ]] \
+      || { echo "  second id=$WIZ_DL_ID total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES pkgs=$WIZ_DL_PKGS"; return 1; }
+    printf '%s\n' '==> Generating fstab' 'installing ignored...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 "$stage_line"
+    [[ $WIZ_DL_ID == base-2 && $WIZ_DL_FILES == 130 ]]
+  )
+
+  # With a known download size the bar follows bytes, however many downloads have started.
+  # Without one, the number of started downloads still moves it.
+  progress_known_download_size_skips_count_ramp() (
+    local cache=$work/known-size-cache log=$work/known-size.log n first second third
+    mkdir -p "$cache"
+    DEMIARCH_PACMAN_CACHE_DIR=$cache
+    WIZ_STATE_FILE=$work/known-size.state
+    printf '1 0 0 1\n' > "$WIZ_STATE_FILE"
+    printf '%s\n' '==> Installing the base system' 'Packages (40) a b' \
+      'Total Download Size:   100.00 MiB' ':: Retrieving packages...' > "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    for (( n = 1; n <= 20; n++ )); do printf ' pkg%s downloading...\n' "$n" >> "$log"; done
+    printf '%s\n' 'downloading another-1-1-any.pkg.tar.zst...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    first=$WIZ_STAGE_FRAC
+    head -c 26214400 /dev/zero > "$cache/a.pkg.tar.zst.part"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    second=$WIZ_STAGE_FRAC
+    head -c 78643200 /dev/zero > "$cache/a.pkg.tar.zst.part"
+    wiz_parse_progress_log "$log" base 6 1
+    wiz_live_progress
+    third=$WIZ_STAGE_FRAC
+    (( first == 12 && second == 19 && third == 34 )) \
+      || { echo "  frac $first -> $second -> $third"; return 1; }
+
+    printf '%s\n' '==> Installing the base system' ':: Retrieving packages...' > "$log"
+    for (( n = 1; n <= 20; n++ )); do printf ' pkg%s downloading...\n' "$n" >> "$log"; done
+    wiz_parse_progress_log "$log" base 6 1
+    (( WIZ_STAGE_FRAC == 42 )) || { echo "  unknown size frac $WIZ_STAGE_FRAC"; return 1; }
+  )
+
+  # Each new transaction, including a cached one, starts its own package and download counts.
+  progress_resets_counts_for_each_transaction() (
+    local log=$work/transactions.log
+    printf '%s\n' '==> Installing the base system' 'Packages (3) a b c' \
+      'Total Download Size:   100.00 MiB' 'Total Installed Size:   300.00 MiB' \
+      ':: Retrieving packages...' ' a downloading...' ':: Processing package changes...' \
+      'installing a...' 'installing b...' 'installing c...' \
+      ':: Running post-transaction hooks...' > "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Running post-transaction hooks' ]] || return 1
+
+    printf '%s\n' 'Packages (2) d e' 'Total Installed Size:   5.00 MiB' \
+      ':: Processing package changes...' 'installing d...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (1/2): installing d' && $WIZ_DL_ACTIVE == 0 ]] \
+      || { echo "  cached sub [$WIZ_SUBSTEP]"; return 1; }
+
+    # A download in a cached-header transaction must not use the previous download size.
+    printf '%s\n' 'Packages (2) f g' 'Total Installed Size:   5.00 MiB' \
+      ':: Retrieving packages...' ' f downloading...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_DL_ACTIVE == 1 && $WIZ_DL_TOTAL == 0 && $WIZ_DL_FILES == 1 && $WIZ_DL_ID == base-3 ]] \
+      || { echo "  no-size transaction total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES id=$WIZ_DL_ID"; return 1; }
+
+    printf '%s\n' 'Packages (2) h i' 'Total Download Size:   10.00 MiB' \
+      ':: Retrieving packages...' ' h downloading...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_DL_TOTAL == 10485760 && $WIZ_DL_FILES == 1 && $WIZ_DL_ID == base-4 ]] \
+      || { echo "  next download total=$WIZ_DL_TOTAL files=$WIZ_DL_FILES id=$WIZ_DL_ID"; return 1; }
+
+    # Also reset when only the installed-size header is present.
+    printf '%s\n' ':: Processing package changes...' 'installing h...' 'installing i...' \
+      'Total Installed Size:   2.00 MiB' ':: Processing package changes...' 'installing j...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    [[ $WIZ_SUBSTEP == 'Package (1/2): installing j' ]] \
+      || { echo "  installed-size sub [$WIZ_SUBSTEP]"; return 1; }
+    printf '%s\n' ':: Retrieving packages...' ' j downloading...' >> "$log"
+    wiz_parse_progress_log "$log" base 6 1
+    (( WIZ_DL_TOTAL == 0 )) || { echo "  stale total $WIZ_DL_TOTAL"; return 1; }
+  )
+
+  # Progress reporting never fails its caller, even under set -e, when its files cannot be
+  # written or the cache cannot be read.
+  progress_reporting_never_fails_the_install() {
+    bash -c '
+      set -euo pipefail
+      export DEMIARCH_TUI_IN=$1/e.keys DEMIARCH_TUI_OUT=$1/live-progress.raw TERM=xterm
+      : > "$1/e.keys"
+      source "$2"
+      wiz_init
+      WIZ_LOG=$1/live.log
+      printf "%s\n" "==> Installing the base system" "Total Download Size:   10.00 MiB" ":: Retrieving packages..." > "$WIZ_LOG"
+      WIZ_STAGE_KEYS=(drive base setup boot account desktop finish)
+      WIZ_START_TIME=$SECONDS
+      # A state file in a folder that does not exist, and a cache path that is a file.
+      WIZ_STATE_FILE=$1/missing-dir/state
+      : > "$1/not-a-dir"
+      DEMIARCH_PACMAN_CACHE_DIR=$1/not-a-dir/cache
+      wiz_draw_progress
+      wiz_stage_set "Installing the desktop"
+      WIZ_STATE_FILE=$1/ro.state
+      printf "1 0 0 1\n" > "$WIZ_STATE_FILE"
+      chmod 444 "$WIZ_STATE_FILE"
+      mkdir "$WIZ_STATE_FILE.live"
+      wiz_stage_set "Generating fstab"
+      echo live-progress-returned
+    ' _ "$work" "$DEMIARCH_ROOT/lib/wizard.sh" > "$work/live-progress.out" 2>&1 \
+      && grep -q live-progress-returned "$work/live-progress.out"
+  }
+
+  # The phases are weighted by how long they take: the package stages get most of the bar.
+  progress_phases_are_weighted_by_duration() {
+    [[ $(wiz_stage_bounds base 1) == '3 36' && $(wiz_stage_bounds desktop 1) == '49 98' \
+      && $(wiz_stage_bounds base 0) == '5 80' ]]
+  }
+
+  check "progress reads pacman output written to the log (no terminal)" progress_reads_non_terminal_pacman_output
+  check "download progress follows the bytes added to the package cache" progress_follows_download_bytes_in_the_cache
+  check "progress keeps the whole of a long base system transaction" progress_keeps_long_base_transaction
+  check "known download size skips the download count ramp" progress_known_download_size_skips_count_ramp
+  check "progress resets counts and download size for each transaction" progress_resets_counts_for_each_transaction
+  check "progress reporting never fails the install" progress_reporting_never_fails_the_install
+  check "progress phases are weighted by how long they take" progress_phases_are_weighted_by_duration
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"
 
 term_linux_falls_back_to_ascii_border() {
-  printf '%s' "$HAPPY" > "$work/keys"
+  printf '%s' "$ENTER$APPS_SCROLL" > "$work/keys"
   : > "$work/raw"
   status=0
   env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
@@ -765,6 +1000,34 @@ searchable_locale_filters_full_list() {
   (( status == 0 )) && out_has 'Language:       ja_JP.UTF-8'
 }
 
+searchable_locale_no_matches_keeps_previous_choice() {
+  local clear seq back page
+  printf '%s\n' '#aa_DJ.UTF-8 UTF-8' '#de_DE.UTF-8 UTF-8' '#en_US.UTF-8 UTF-8' '#ja_JP.UTF-8 UTF-8' > "$work/locale.gen"
+  back=$'\177\177\177\177\177\177\177\177'
+  # "a" first matches aa_DJ; the rest of the search then matches nothing.
+  for clear in "$ESC" $'\025' "$back"; do
+    seq="$ENTER$ENTER$ENTER$ENTER$ENTER"
+    seq+="aqqqqqqq$ENTER$clear$ENTER"
+    seq+="${ENTER}alex${ENTER}$ENTER$ENTER$ENTER"'j'"$ENTER"
+    printf '%s' "$seq" > "$work/keys"
+    : > "$work/raw"
+    status=0
+    env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+      DEMIARCH_LOCALE_GEN="$work/locale.gen" \
+      DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+      bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+    sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+    (( status == 0 )) || return 1
+    screen_has 'No matches for "aqqqqqqq"' || return 1
+    screen_has 'No matching item to select' || return 1
+    out_has 'Language:       en_US.UTF-8' || { grep 'Language:' "$work/stdout.txt"; return 1; }
+    page=$(awk '/^=====PAGE=====$/ { p = ""; next } { p = p $0 "\n" }
+                /Search: aqqqqqqq_/ { found = p }
+                END { printf "%s", found }' "$work/screens.txt")
+    [[ $page == *'No matches for "aqqqqqqq"'* ]] || return 1
+    [[ $page != *'❯'* && $page != *'aa_DJ.UTF-8'* ]] || return 1
+  done
+}
 searchable_keymap_filters_list() {
   # Welcome, drive, timezone(guess), keymap(type "dvorak"+Enter), language(default), hostname, user, desktop, apps, review, confirm
   local seq="$ENTER$ENTER$ENTER"
@@ -827,25 +1090,26 @@ check "unticking an app on the apps page leaves it out" apps_page_untick_leaves_
 # The apps page lists each app on one line, by name, with no description line under it (#137).
 apps_page_lists_names_without_descriptions() {
   local page
-  run_wizard "$HAPPY"
+  run_wizard "$APPS_SCROLL"
   (( status == 0 )) || return 1
   page=$(awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p' "$work/screens.txt")
   [[ -n $page ]] || return 1
   local name
-  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
-    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+  for name in 'Brave Origin [AUR]' 'Grok Bot [Direct]' 'Files [Official]' 'btop [Official]' \
+    'Neovim [Official]' 'Spotify [Official]' 'Vesktop [AUR]' 'Steam [Official]'; do
     grep -qF -- "$name" <<< "$page" || return 1
   done
   # Descriptions are not listed under the apps. The highlighted app's description may
   # appear in the hint space (#138); other apps' descriptions stay off the page.
   ! grep -Eq 'The assistant app|Opens with Super\+D|Themed by Spicetify|midnight theme|With Millennium|In the wallpaper colors' <<< "$page" || return 1
   awk '
-    /❯ \[✔\] Brave Origin browser/ { brave = 1; next }
-    brave { exit ($0 ~ /Grok Bot/) ? 0 : 1 }
+    /❯ \[✔\] Brave Origin \[AUR\]/ { brave = 1; next }
+    brave { exit ($0 ~ /Chrome \[AUR\]/) ? 0 : 1 }
     END { if (!brave) exit 1 }
   ' <<< "$page" || return 1
   # The descriptions are still in the source, for the hint space (#138).
-  grep -qF 'The assistant app; opens with Super+G' "$tests_directory/../lib/wizard.sh"
+  grep -qF 'Your AI assistant in the tray. Needs an account.' "$tests_directory/../lib/app-choices.sh" \
+    && ! awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { exit }' "$work/screens.txt" | grep -qF "Mozilla's open-source browser"
 }
 check "the apps page lists each app by name with no description line" apps_page_lists_names_without_descriptions
 check "the old name native still means tiling" native_preset_means_tiling
@@ -866,6 +1130,7 @@ check "--help lists the options and the log file" help_lists_the_options
 check "an unknown option still fails" unknown_option_still_fails
 check "TERM=linux falls back to ASCII border and 16-color cyan" term_linux_falls_back_to_ascii_border
 check "language screen searches the full locale list by typing" searchable_locale_filters_full_list
+check "language screen keeps the previous choice when a search has no matches" searchable_locale_no_matches_keeps_previous_choice
 check "keyboard screen filters layouts by typing" searchable_keymap_filters_list
 check "time zone screen supports searchable all-zones and region/city lists" searchable_timezone_all_and_region_city
 welcome_block_does_not_leak_to_later_screens() {
@@ -978,8 +1243,8 @@ hint_space_and_double_dash_separators() {
       for (i = 0; i < n; i++) {
         if (page[i] ~ /\[.?\] / && page[i] !~ /They are/) last_app = i
         if (page[i] ~ /Showing [0-9]/) last_app = i
-        if (page[i] ~ /are on by default/) tip = i
-        if (page[i] ~ /With Vimium/) desc = i
+        if (page[i] ~ /Pick as many apps as you like/) tip = i
+        if (page[i] ~ /A fast, private browser/) desc = i
         if (page[i] ~ /up\/down move/ && keys == "") keys = i
       }
       if (keys == "") keys = border
@@ -992,9 +1257,9 @@ hint_space_and_double_dash_separators() {
       if (page[desc + 1] !~ /^ *│ +│ *$/) ok = 0
       for (i = desc + 2; i < keys; i++) if (page[i] !~ /up\/down move|Esc Back/) ok = 0
       # The page tip is not repeated in the hint space.
-      for (i = last_app + 1; i < border; i++) if (page[i] ~ /are on by default|sudo pacman/) ok = 0
+      for (i = last_app + 1; i < border; i++) if (page[i] ~ /Pick as many apps as you like/) ok = 0
       # Apps are one line each: the row after the highlighted app is the next app.
-      for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin browser/) ok = ok && (page[i + 1] ~ /Grok Bot/)
+      for (i = 0; i < n; i++) if (page[i] ~ /❯ \[✔\] Brave Origin \[AUR\]/) ok = ok && (page[i + 1] ~ /Chrome \[AUR\]/)
       if (!ok) {
         printf "  apps page: title=%d tip=%d last_app=%d desc=%d keys=%d border=%d\n", title, tip, last_app, desc, keys, border > "/dev/stderr"
         for (i = 0; i < n; i++) print "  " page[i] > "/dev/stderr"
@@ -1061,7 +1326,7 @@ wrapped_footer_embedded_in_bottom_border() {
           if (!apps) next
           done = 1
           border = n - 1
-          for (i = 0; i < n; i++) if (page[i] ~ /With Vimium/) desc = i
+          for (i = 0; i < n; i++) if (page[i] ~ /A fast, private browser/) desc = i
           over = border - 1
           ok = (desc > 0)
           # Blank line right after the item hint.
@@ -1205,8 +1470,11 @@ page_hints_sit_under_the_title() {
 }
 # The apps page starts with Brave Origin, Files, btop and Neovim ticked, and Grok Bot,
 # Spotify, Vesktop and Steam unticked (#183). The same defaults apply without the pages.
-apps_page_rows() {  # the rows of the apps page, from its title to the bottom border
+apps_first_page() {
   awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { exit }' "$work/screens.txt"
+}
+apps_page_rows() {  # the rows of the apps page, from its title to the bottom border
+  awk '/^=====PAGE=====$/ { p = 0 } /Which apps should come with the desktop\?/ { p = 1 } p { print } p && /╰.*╯/ { p = 0 }' "$work/screens.txt"
 }
 row_marked() {  # row_marked ON|OFF NAME: the apps page row for NAME has that mark
   local mark='[ ]' page
@@ -1215,16 +1483,16 @@ row_marked() {  # row_marked ON|OFF NAME: the apps page row for NAME has that ma
   grep -qF -- "$mark $2" <<< "$page"
 }
 apps_page_default_ticks() {
-  run_wizard "$HAPPY"
+  run_wizard "$APPS_SCROLL"
   (( status == 0 )) || return 1
   local name app modules
-  for name in 'Brave Origin browser' 'Files (GNOME Files)' 'btop system monitor' 'Neovim'; do
+  for name in 'Brave Origin [AUR]' 'Files [Official]' 'btop [Official]' 'Neovim [Official]' 'Ghostty [Official]'; do
     row_marked ON "$name" || { echo "  not ticked by default: $name"; apps_page_rows >&2; return 1; }
   done
-  for name in 'Grok Bot' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+  for name in 'Grok Bot [Direct]' 'Spotify [Official]' 'Vesktop [AUR]' 'Steam [Official]'; do
     row_marked OFF "$name" || { echo "  ticked by default: $name"; apps_page_rows >&2; return 1; }
   done
-  screen_has 'Brave Origin, Files, btop and Neovim are on by default.' \
+  screen_has 'Pick as many apps as you like.' \
     && ! screen_has 'They are all on by default' \
     && out_has 'default apps turned off: grok-bot spotify vesktop steam' || return 1
   modules=$(grep -A3 'modules:' "$work/stdout.txt" | sed '/default apps turned off/,$d' | tr '\n' ' ')
@@ -1234,7 +1502,7 @@ apps_page_default_ticks() {
 # Ticking Steam on the apps page installs it; the other apps left unticked stay out.
 apps_page_tick_steam_installs_it() {
   local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex$ENTER$ENTER"   # ... desktop: floating
-  keys+="jjjjjjj $ENTER"                                # apps: down to Steam, tick it, continue
+  keys+="jjjjjjjjjjjjjjjj $ENTER"                                # apps: down to Steam, tick it, continue
   keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
   run_wizard "$keys"
   (( status == 0 )) && out_has 'default apps turned off: grok-bot spotify vesktop' \
@@ -1266,7 +1534,7 @@ unattended_uses_the_same_defaults() {
 }
 # With DEMIARCH_SKIP_APPS empty, the apps page starts with every app ticked.
 apps_page_empty_skip_ticks_all() {
-  printf '%s' "$HAPPY" > "$work/keys"
+  printf '%s' "$ENTER$APPS_SCROLL" > "$work/keys"
   : > "$work/raw"
   status=0
   env DEMIARCH_SKIP_APPS= DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
@@ -1275,8 +1543,8 @@ apps_page_empty_skip_ticks_all() {
   sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
   (( status == 0 )) || return 1
   local name
-  for name in 'Brave Origin browser' 'Grok Bot' 'Files (GNOME Files)' 'btop system monitor' \
-    'Neovim' 'Spotify' 'Vesktop (Discord)' 'Steam'; do
+  for name in 'Brave Origin [AUR]' 'Grok Bot [Direct]' 'Files [Official]' 'btop [Official]' \
+    'Neovim [Official]' 'Spotify [Official]' 'Vesktop [AUR]' 'Steam [Official]'; do
     row_marked ON "$name" || { echo "  not ticked with an empty skip list: $name"; return 1; }
   done
   ! out_has 'default apps turned off'

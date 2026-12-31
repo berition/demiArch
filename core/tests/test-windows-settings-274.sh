@@ -371,27 +371,33 @@ menu_direct_focus() {
 }
 check "windows.sh focus-on-hover opens that submenu directly and exits after the choice" menu_direct_focus
 
-menu_follow_drag_submenu() {
+menu_follow_drag_moved() {
   run_w set follow-dragged-window never >/dev/null
-  menu_start "follow-dragged-window" "empty" ""
-  # A bare windows.sh now opens the GTK3 settings window (#326); "menu" keeps the popup page.
+  menu_start ""
   run_w_menu menu >/dev/null
-  grep -q $'^follow-dragged-window\tFollow dragged window\t.*\tnever$' "$work/menu-rows.1" \
-    && grep -q -- '--menu-id windows-follow-dragged-window --title Follow dragged window --subtitle never' "$work/menu-args.2" \
-    && grep -q $'^never\tNever\t.*\tcurrent$' "$work/menu-rows.2" \
-    && grep -q $'^empty\tWhen workspace is left empty\t' "$work/menu-rows.2" \
-    && grep -q $'^always\tAlways\t' "$work/menu-rows.2" \
-    && [[ $(run_w get follow-dragged-window) == empty ]] \
-    && grep -q $'^follow-dragged-window\tFollow dragged window\t.*\tempty$' "$work/menu-rows.3"
+  [[ $(cat "$work/menu-count") == 1 ]] \
+    && grep -q $'^title-bars\t' "$work/menu-rows.1" \
+    && ! grep -q $'^follow-dragged-window\t' "$work/menu-rows.1"
 }
-check "menu: Follow dragged window submenu shows all 3 modes, marks current, saves and refreshes" menu_follow_drag_submenu
+check "menu: Windows page no longer lists Follow dragged window" menu_follow_drag_moved
 
 menu_direct_follow_drag() {
-  menu_start "always"
-  run_w_menu follow-dragged-window >/dev/null
-  [[ $(cat "$work/menu-count") == 1 && $(run_w get follow-dragged-window) == always ]]
+  local out
+  out=$(run_w_menu follow-dragged-window --dry-run) || return 1
+  [[ $out == "Follow dragged window is in Bar settings (bar.sh settings)" ]] || return 1
+  # A python3 stub records the redirect without opening a display.
+  mkdir -p "$work/redirect-bin"
+  cat > "$work/redirect-bin/python3" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$REDIRECT_LOG"
+MOCK
+  chmod +x "$work/redirect-bin/python3"
+  : > "$work/redirect.log"
+  HOME="$w_home" PATH="$work/redirect-bin:$PATH" REDIRECT_LOG="$work/redirect.log" \
+    XDG_RUNTIME_DIR="$w_run" bash "$windows_sh" follow-dragged-window || return 1
+  [[ $(cat "$work/redirect.log") == "$repo/desktops/shared/hypr/bar-settings.py" ]]
 }
-check "windows.sh follow-dragged-window opens that submenu directly and exits after the choice" menu_direct_follow_drag
+check "windows.sh follow-dragged-window opens Bar settings" menu_direct_follow_drag
 
 # ── 4. Wiring: profiles, Settings Hub, registry entry, stale link cleanup ─────────────────
 profiles_link_windows() {

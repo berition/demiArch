@@ -34,6 +34,9 @@ hl.on("hyprland.start", function()
   hl.exec_cmd(home .. "/.config/hypr/display.sh hotplug watch")
   -- Sound. The sockets are also enabled for the account; this covers the first login.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
+  -- Sound outputs (#605): restore the saved output or prefer HDMI when analog has nothing
+  -- connected, then follow card changes (HDMI standby or input change) for the session.
+  hl.exec_cmd(home .. "/.config/hypr/sound.sh watch")
   -- Dark GTK programs.
   hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme prefer-dark")
   hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark")
@@ -62,7 +65,7 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("python3 " .. home .. "/.config/hypr/demiarch_menu.py daemon")
   hl.exec_cmd("nm-applet --indicator")
   hl.exec_cmd(home .. "/.config/hypr/screensaver.sh idle")
-  -- Wallpaper and its colors (matugen), then PSY's plugins: loads the ones built for this Hyprland,
+  -- Wallpaper and its colors (matugen), then the plugins: loads the ones built for this Hyprland,
   -- skips and notifies about stale ones, never builds and never waits.
   hl.exec_cmd(home .. "/.config/hypr/wallpaper.sh start")
   -- First login after a fresh install: finish the icon theme and the Hyprland plugins, then load

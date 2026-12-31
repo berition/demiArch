@@ -942,7 +942,7 @@ channel_defaults_to_main() {
   run channel list && out_has '^\* main' && out_has '^  staging' || return 1
   ! state_get_channel_saved || return 1
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' && ! out_has 'Update channel:' || return 1
+  out_has '^  Channel: main$' && out_has '^  Version: .* > 9\.9\.9$' && ! out_has 'Update channel:' || return 1
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 state_get_channel_saved() { grep -q '^DEMIARCH_CHANNEL=' "$FAKE/root/etc/demiarch/state.conf" 2>/dev/null; }
@@ -966,7 +966,7 @@ channel_persists_and_switches_back() {
   channel_is main || return 1
   fresh_toolbox_again
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: main$' && out_has '^  Version: .* > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
   [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 fresh_toolbox_again() { rm -rf "$TOOLBOX" "$TOOLBOX.previous"; toolbox_copy "$repo" "$TOOLBOX"; DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set DEMIARCH_COMMIT=""; }
@@ -999,7 +999,7 @@ channel_saved_main_beats_saved_ref() {
   run channel main || return 1
   fresh_toolbox_again
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has '^  Channel: stable$' && out_has '^  Version: .* > 9\.9\.9$' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
+  out_has '^  Channel: main$' && out_has '^  Version: .* > 9\.9\.9$' && [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]]
 }
 
 channel_stable_alias_and_bad_names() {
@@ -1068,7 +1068,7 @@ build_stable_versions_without_v() {
   fresh_machine; saved_state standard; make_remote
   echo 0.1.22 > "$TOOLBOX/VERSION"
   update --dry-run --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
-  out_has '^  Channel: stable$' && out_has '^  Version: 0\.1\.22 > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
+  out_has '^  Channel: main$' && out_has '^  Version: 0\.1\.22 > 9\.9\.9$' || { cat "$FAKE/out"; return 1; }
   ! out_has 'Version:.*v' || { cat "$FAKE/out"; return 1; }
   # The lines are said once: the hand-over to the new toolbox does not repeat them.
   update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
@@ -1076,7 +1076,7 @@ build_stable_versions_without_v() {
 }
 
 check "builds: staging shows the installed and available commit counts as Drift (#173)" build_staging_drift_counts
-check "builds: stable shows Channel: stable and Version without the v, once (#173)" build_stable_versions_without_v
+check "builds: stable shows Channel: main and Version without the v, once (#173)" build_stable_versions_without_v
 
 # mpvpaper (#61): an existing install without it gets it on the next converge, which is what
 # demiarch update runs. A dry run says it would build it from the AUR and install mpv.
@@ -1620,15 +1620,17 @@ live_refresh_active_session() {
     live_wait_for_watch || { echo "root=$root: watcher not started"; cat "$FAKE/out" "$FAKE/live-calls" 2>/dev/null; live_cleanup; return 1; }
     grep -qx 'bar restart' "$FAKE/live-calls" || { cat "$FAKE/live-calls"; live_cleanup; return 1; }
     live_wait_for_bar || { echo "root=$root: bar not restarted"; cat "$FAKE/live-calls" "$FAKE/hyprctl-calls" 2>/dev/null; live_cleanup; return 1; }
-    # The bar, the config error watcher and the notification clearance watcher (#384) are
+    # The bar, the config error watcher, the notification clearance watcher (#384) and the
+    # sound output watcher (#605) are
     # started by Hyprland (hl.dsp.exec_cmd), and runuser only runs hyprctl (#284).
-    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 3 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    [[ $(grep -c '^hyprctl dispatch hl.dsp.exec_cmd(' "$FAKE/hyprctl-calls") == 4 ]] || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*notification-clearance\.py watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*bar\.sh restart")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q 'hl.dsp.exec_cmd(.*config-errors\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
+    grep -q 'hl.dsp.exec_cmd(.*sound\.sh watch")' "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     grep -q "sig=sig-live runtime=$FAKE/run/$(id -u)$" "$FAKE/hyprctl-calls" || { cat "$FAKE/hyprctl-calls"; live_cleanup; return 1; }
     if (( root )); then
-      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 3 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
+      [[ $(grep -c "^runuser -u $(id -un) -- " "$FAKE/runuser-calls") == 4 ]] || { cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
       ! grep -v ' hyprctl dispatch ' "$FAKE/runuser-calls" | grep -q . || { echo "runuser ran something other than hyprctl"; cat "$FAKE/runuser-calls"; live_cleanup; return 1; }
     else
       [[ ! -e $FAKE/runuser-calls ]] || { live_cleanup; return 1; }

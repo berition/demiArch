@@ -51,7 +51,7 @@ class IdentityAndSummaryTests(unittest.TestCase):
         ch, build = UPD.format_update_identity(
             channel="main", installed_version="v0.1.23", available_version="v0.1.24"
         )
-        self.assertEqual(ch, "Channel: stable")
+        self.assertEqual(ch, "Channel: main")
         self.assertEqual(build, "Version: 0.1.23 > 0.1.24")
         self.assertNotIn("v0.", build)
 
@@ -59,7 +59,7 @@ class IdentityAndSummaryTests(unittest.TestCase):
         ch, build = UPD.format_update_identity(
             channel="main", installed_version="0.1.24", available_version="v0.1.24"
         )
-        self.assertEqual(ch, "Channel: stable")
+        self.assertEqual(ch, "Channel: main")
         self.assertEqual(build, "Version: 0.1.24 (up to date)")
 
     def test_pending_summary_counts(self):
@@ -97,6 +97,34 @@ class IdentityAndSummaryTests(unittest.TestCase):
         self.assertIn("2026-12-20", rows["system"]["detail"])
         self.assertFalse(rows["system"]["pending"])
 
+    def test_stale_behind_cache_reconciled_when_installed_matches_latest(self):
+        cache = {
+            "checked": "1735000000",
+            "release": "1",
+            "release_state": "behind",
+            "release_tag": "v0.1.32",
+            "pacman": "0",
+            "aur": "0",
+        }
+        rows = {
+            r["key"]: r
+            for r in UPD.summarize_pending_updates(
+                cache, channel="main", installed_version="0.1.32"
+            )
+        }
+        self.assertEqual(rows["demiarch"]["value"], "Up to date")
+        self.assertEqual(rows["demiarch"]["detail"], "Latest stable: 0.1.32")
+        self.assertFalse(rows["demiarch"]["pending"])
+
+    def test_read_installed_version_prefers_toolbox_over_stale_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "VERSION"), "w", encoding="utf-8") as fh:
+                fh.write("0.1.32" + chr(10))
+            ver = UPD.read_installed_version(
+                state={"DEMIARCH_VERSION": "0.1.31"}, toolbox_dir=td
+            )
+            self.assertEqual(ver, "0.1.32")
+
     def test_ansi_stripping_and_stage_detection(self):
         raw = "\x1b[1;34m:: Synchronizing package databases...\x1b[0m\r\n"
         cleaned = UPD.strip_ansi(raw)
@@ -105,6 +133,92 @@ class IdentityAndSummaryTests(unittest.TestCase):
         self.assertEqual(UPD.detect_stage("Channel: staging"), "Checking channel & version…")
         self.assertEqual(UPD.detect_stage("Snapshot: snapper pre"), "Taking system snapshot…")
         self.assertEqual(UPD.detect_stage("Refreshing demiarch-bar"), "Refreshing desktop & bar…")
+
+    def test_gpu_driver_stage_after_snapshot(self):
+        snapshot = "Taking system snapshot…"
+        packages = "Updating system packages…"
+        gpu = "Installing GPU drivers…"
+        desktop = "Refreshing desktop & bar…"
+        sequences = [
+            ("Preparing update…", [
+                ("\n==> Snapshot", snapshot),
+                ("✓ snapshot 12 taken; demiarch rollback can return to it", snapshot),
+                ("==> System upgrade", packages),
+                (":: Synchronizing package databases...", packages),
+                (":: Retrieving packages...", packages),
+                ("upgrading mesa...", gpu),
+                ("upgrading linux...", packages),
+                ("installing lib32-vulkan-radeon...", gpu),
+                ("installing dkms...", packages),
+                ("downgrading nvidia-utils...", gpu),
+                (":: Running post-transaction hooks...", packages),
+                ("(1/4) Remove upgraded DKMS modules", packages),
+                ("(2/4) Install DKMS modules", packages),
+                ("==> dkms install --no-depmod nvidia/580.105.08 -k 6.17.1-arch1-1", gpu),
+                ("Cleaning build area... done.", gpu),
+                ("Building module(s).......... done.", gpu),
+                ("Signing module /var/lib/dkms/nvidia/580.105.08/nvidia.ko", gpu),
+                ("Installing /lib/modules/6.17.1-arch1-1/updates/dkms/nvidia.ko.zst", gpu),
+                ("==> dkms install --no-depmod nvidia/580.105.08 -k 6.12.1-lts", gpu),
+                ("DKMS: install completed.", gpu),
+                ("==> dkms install --no-depmod vboxhost/7.2.0 -k 6.12.1-lts", packages),
+                ("Building module(s)... \x1b[0m", packages),
+                ("(3/4) Updating linux initcpios...", packages),
+                ("==> Rebuild", desktop),
+                ("==> Restart or log out", "Finishing up…"),
+                ("  - graphics driver nvidia-utils 570.1-1 -> 575.1-1", "Finishing up…"),
+            ]),
+        ]
+        for start, sequence in sequences:
+            stage = start
+            for line, expected in sequence:
+                stage = UPD.detect_stage(line, stage)
+                self.assertEqual(stage, expected, line)
+
+        for line in (
+            "( 3/40) upgrading mesa [######################] 100%",
+            "(4/40) installing nvidia-open-dkms",
+            "(5/40) downgrading vulkan-intel",
+            "\x1b[1;32mAutoinstall of module nvidia/580.105.08 for kernel 6.17.1-arch1-1 (x86_64)\x1b[0m",
+        ):
+            self.assertEqual(UPD.detect_stage(line, packages), gpu, line)
+
+        for line in (
+            "( 5/40) upgrading linux [######] 100%",
+            "(5/40) installing dkms",
+            "downgrading firefox...",
+            "removing nvidia-open...",
+            ":: Running post-transaction hooks...",
+            "(3/4) Updating linux initcpios...",
+            "(4/4) Update Desktop Database...",
+            "==> depmod 6.17.1-arch1-1",
+            "Autoinstall on 6.17.1-arch1-1 succeeded for module(s) nvidia.",
+        ):
+            self.assertEqual(UPD.detect_stage(line, gpu), packages, line)
+
+        for start in (gpu, packages):
+            self.assertEqual(UPD.detect_stage("==> Rebuild", start), desktop)
+        self.assertEqual(UPD.detect_stage("✓ demiArch updated: 0.1.31 -> 0.1.32"), "Finishing up…")
+
+    def test_mentions_of_gpu_drivers_do_not_start_gpu_stage(self):
+        for start in ("Updating system packages…", "Refreshing desktop & bar…"):
+            for line in (
+                "Packages (3) mesa-26.1.0-1 nvidia-utils-580.105.08-1 dkms-3.2-1",
+                " mesa-26.1.0-1-x86_64 downloading...",
+                " nvidia-utils-580.105.08-1-x86_64",
+                "warning: this NVIDIA card is older than the current driver supports.",
+                "installed: linux-lts nvidia-open-dkms dkms",
+                "would install: mesa nvidia-open",
+                "(2/6) Install DKMS modules",
+                "installing dkms...",
+                "installing mesa-utils...",
+                "removing nvidia-open...",
+                "==> dkms install --no-depmod vboxhost/7.2.0 -k 6.17.1-arch1-1",
+                "==> dkms remove --no-depmod nvidia/580.105.08 -k 6.17.1-arch1-1",
+                "Autoinstall of module vboxhost/7.2.0 for kernel 6.17.1-arch1-1 (x86_64)",
+                "Building module(s)...",
+            ):
+                self.assertNotEqual(UPD.detect_stage(line, start), "Installing GPU drivers…", (line, start))
 
     def test_up_to_date_detection(self):
         self.assertTrue(UPD.detect_up_to_date("there is nothing to do\n", 0))
@@ -128,7 +242,7 @@ class IdentityAndSummaryTests(unittest.TestCase):
                 env=env, capture_output=True, text=True, check=True,
             )
             data = json.loads(res.stdout)
-            self.assertEqual(data["channel_line"], "Channel: stable")
+            self.assertEqual(data["channel_line"], "Channel: main")
             self.assertEqual(data["build_line"], "Version: 0.1.23 > 0.1.24")
             self.assertEqual(len(data["rows"]), 3)
 

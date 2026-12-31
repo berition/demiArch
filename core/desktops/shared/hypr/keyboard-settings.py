@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Keyboard settings: a native GTK3 window (demiArch #388).
 
-Swap Caps Lock and Super (Windows) keys. Every change goes through keyboard.sh so the window
-and the command line behave the same.
+Swap Caps Lock and Super (Windows) keys through keyboard.sh, which the command line also uses.
+Num Lock (#589) is the default for starting the desktop and uses the Advanced store.
 
 Mouse and touchpad (#501): pointer speed, acceleration profile, touchpad scroll speed, natural
 scrolling, and tap to click. These read and write the same
@@ -21,6 +21,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPT = os.path.join(HERE, "keyboard.sh")
+NUMLOCK_KEY = "input:numlock_by_default"
 
 
 def run_script(args):
@@ -64,18 +65,23 @@ def read_settings():
         elif line.startswith("last:"):
             data["last"] = line.split(":", 1)[1].strip() or "none"
     data["common"] = read_common()
+    try:
+        data["numlock"] = _common_ui().load_store(HERE).read_setting(NUMLOCK_KEY)
+    except (ImportError, OSError, ValueError) as err:
+        data["numlock"] = {"key": NUMLOCK_KEY, "error": str(err)}
     return data
 
 
 class KeyboardSettings:
-    def __init__(self, dg, Gtk):
+    def __init__(self, dg, Gtk, host=None):
         self.dg, self.Gtk = dg, Gtk
         self.loading = True
-        self.win = dg.SettingsWindow(
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow(
             "Keyboard",
             640,
             620,
-            subtitle="Caps Lock and the Super (Windows) keys, mouse, and touchpad",
+            subtitle="Num Lock, Caps Lock and the Super (Windows) keys, mouse, and touchpad",
         )
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
@@ -88,6 +94,29 @@ class KeyboardSettings:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         dg.style(card, "demiarch-card")
         box.pack_start(card, False, False, 0)
+
+        ui = _common_ui()
+        store = ui.load_store(HERE)
+
+        class NumLockSection(ui.CommonSettingsSection):
+            def refresh(self):
+                super().refresh()
+                info = self.rows.get(NUMLOCK_KEY)
+                if info is None:
+                    return
+                try:
+                    self.store.load_overrides()
+                    readable = True
+                except (OSError, ValueError) as err:
+                    readable = False
+                    self.on_status(f"Could not read the Num Lock setting: {err}", error=True)
+                info["widget"].set_sensitive(readable)
+                if not readable:
+                    info["reset"].set_sensitive(False)
+
+        self.numlock = NumLockSection(store, dg, Gtk, ui.KEYBOARD_SETTINGS, self.common_status)
+        self.numlock.build(card)
+        card.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
         row = Gtk.Box(spacing=8)
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -115,8 +144,6 @@ class KeyboardSettings:
         # Mouse and touchpad cards (#501). The keyboard card above ends with its switch, so
         # the Mouse card starts with the pointer speed control, and the Touchpad card starts
         # with its scroll speed control. The switches come last in the Touchpad card.
-        ui = _common_ui()
-        store = ui.load_store(HERE)
         self.mouse = self.common_card(
             box, ui, store, "Mouse",
             "Pointer speed and acceleration. These are the same settings as "
@@ -156,6 +183,7 @@ class KeyboardSettings:
         s = read_settings()
         self.switch.set_active(s["swap_caps_super"] == "on")
         self.badge.set_text(s["swap_caps_super"])
+        self.numlock.refresh()
         self.mouse.refresh()
         self.touchpad.refresh()
         self.loading = False
@@ -179,16 +207,30 @@ class KeyboardSettings:
 
     def on_reset(self, _btn=None):
         self.apply("off")
-        errors = self.mouse.reset_all() + self.touchpad.reset_all()
+        errors = self.numlock.reset_all() + self.mouse.reset_all() + self.touchpad.reset_all()
         if errors:
             self.win.set_status("; ".join(errors), error=True)
         elif read_settings()["swap_caps_super"] == "off":
             self.win.set_status(
-                "Back to defaults (Swap Caps Lock and Super: off, mouse and touchpad)"
+                "Back to defaults (Num Lock on at start, Swap Caps Lock and Super: off, "
+                "mouse and touchpad)"
             )
 
 
 def main(argv):
+    if "--numlock-status" in argv[1:]:
+        try:
+            state = _common_ui().load_store(HERE).read_setting(NUMLOCK_KEY)
+        except (OSError, ValueError) as err:
+            print(f"keyboard.sh: {err}", file=sys.stderr)
+            return 1
+        if "--json" in argv[1:]:
+            print(json.dumps(state, indent=2))
+        else:
+            value = "on" if state["value"] else "off"
+            source = "saved choice" if state["modified"] else "default"
+            print(f"Start with Num Lock on: {value} ({source})")
+        return 0
     if "--dump" in argv[1:]:
         print(json.dumps(read_settings(), indent=2))
         return 0

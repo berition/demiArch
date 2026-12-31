@@ -225,6 +225,10 @@ main() {
       for module in $(desktop_wanted_modules "$profile"); do
         module_install "$module" || rc=1
       done
+      desktop_finish_app_choices || rc=1
+      if declare -F assistant_wanted >/dev/null && [[ $(assistant_wanted) != yes ]]; then
+        assistant_remove_flag
+      fi
     fi
   fi
   run_hooks || rc=1

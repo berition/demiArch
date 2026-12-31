@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PSY's Hyprland plugins, built by demiArch on this computer. No hyprpm, no root, no password.
+# Hyprland plugins, built by demiArch on this computer. No hyprpm, no root, no password.
 #
 #   plugins.sh build [floating|tiling]  build what plugins.manifest lists for that desktop (default:
 #                                       the one ~/.config/hypr/mode.lua belongs to) as this account,
@@ -325,7 +325,7 @@ build() {
   [[ $hl == *$'\t'* && -n ${hl%%$'\t'*} && -n ${hl##*$'\t'} ]] || { echo "plugins: could not read the Hyprland version (Hyprland --version-json)" >&2; return 1; }
   [[ ${hl%%$'\t'*} == "$MF_COMMIT" ]] \
     || echo "Note: the manifest was checked against Hyprland $MF_VERSION; this is $(pacman -Q hyprland 2>/dev/null | cut -d' ' -f2). The build may fail until the manifest is updated."
-  echo "Building PSY's Hyprland plugins for the $desk desktop (as $(id -un), no password needed)."
+  echo "Building the Hyprland plugins for the $desk desktop (as $(id -un), no password needed)."
   local rev
   for (( i = 0; i < ${#P_NAME[@]}; i++ )); do
     wanted "$desk" "$i" || continue

@@ -37,6 +37,15 @@ check() {
   else echo "FAIL $name"; failed=$(( failed + 1 )); fi
 }
 
+# wait_for_file FILE: wait up to 10 seconds for a complete, published file.
+wait_for_file() {
+  local deadline=$(( SECONDS + 10 ))
+  while [[ ! -s $1 ]]; do
+    (( SECONDS < deadline )) || return 1
+    sleep 0.02
+  done
+}
+
 # ── 1. bar.sh start signal immunity across execve + Python override ──
 test_bar_sh_signal_immunity() {
   local d=$work/sig_immunity
@@ -47,8 +56,13 @@ test_bar_sh_signal_immunity() {
 #!/usr/bin/env bash
 # Simulate slow CPython startup while external matugen/updates signals arrive, then verify
 # SIG_IGN was inherited and Python can override it cleanly.
-echo \$\$ > "$d/child.pid"
-sleep 0.35
+echo \$\$ > "$d/child.pid.tmp"
+mv "$d/child.pid.tmp" "$d/child.pid"
+deadline=\$(( SECONDS + 15 ))
+while [[ ! -e "$d/signals-sent" ]]; do
+  (( SECONDS < deadline )) || exit 1
+  sleep 0.02
+done
 exec "$(command -v python3)" - "$d/sig-result" <<'PY'
 import os, signal, sys
 out = sys.argv[1]
@@ -67,25 +81,29 @@ signal.signal(signal.SIGRTMIN + 8, h)
 os.kill(os.getpid(), signal.SIGUSR2)
 os.kill(os.getpid(), signal.SIGRTMIN + 8)
 ok = all(inherited.values()) and (signal.SIGUSR2 in caught) and ((signal.SIGRTMIN + 8) in caught)
-with open(out, "w", encoding="utf-8") as fh:
+with open(out + ".tmp", "w", encoding="utf-8") as fh:
     fh.write("OK\n" if ok else f"FAIL {inherited} {caught}\n")
+os.replace(out + ".tmp", out)
 PY
 MOCK
-  chmod +x "$d/bin/python3"
+  # Do not mistake a bar running outside this test for the test's own bar.
+  cat > "$d/bin/pgrep" <<MOCK
+#!/bin/sh
+[ -s "$d/child.pid" ] && kill -0 "\$(cat "$d/child.pid")" 2>/dev/null
+MOCK
+  chmod +x "$d/bin/python3" "$d/bin/pgrep"
 
   env HOME="$d/home" XDG_CONFIG_HOME="$d/home/.config" XDG_RUNTIME_DIR="$d/run" \
     XDG_STATE_HOME="$d/state" PATH="$d/bin:$PATH" bash "$bar" start >/dev/null 2>&1 &
   local starter=$!
 
-  local i pid=""
-  for (( i = 0; i < 30; i++ )); do
-    if [[ -s $d/child.pid ]]; then
-      pid=$(cat "$d/child.pid")
-      break
-    fi
-    sleep 0.02
-  done
-  [[ -n $pid ]] || { echo "child pid never recorded"; return 1; }
+  wait_for_file "$d/child.pid" || {
+    echo "child pid never recorded"
+    cat "$d/run/demiarch-bar/bar.log" 2>/dev/null || true
+    return 1
+  }
+  local pid
+  pid=$(cat "$d/child.pid")
 
   # Hammer the starting process with SIGUSR2 and SIGRTMIN+8 during its startup window.
   for _ in 1 2 3 4 5; do
@@ -93,12 +111,10 @@ MOCK
     kill -RTMIN+8 "$pid" 2>/dev/null || true
     sleep 0.04
   done
+  : > "$d/signals-sent"
 
   wait "$starter" || true
-  for (( i = 0; i < 30; i++ )); do
-    [[ -s $d/sig-result ]] && break
-    sleep 0.05
-  done
+  wait_for_file "$d/sig-result" || true
   [[ $(cat "$d/sig-result" 2>/dev/null) == OK ]] || { echo "result: $(cat "$d/sig-result" 2>/dev/null)"; return 1; }
 }
 

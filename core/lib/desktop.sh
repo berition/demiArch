@@ -9,7 +9,7 @@
 # from detected hardware and is not part of the repo.
 #
 #   floating  Windows-style: floating windows, Alt+Tab, a taskbar along the bottom (default)
-#   tiling    PSY's keyboard-driven tiling Hyprland, with a top bar Super+Shift+B hides
+#   tiling    Keyboard-driven tiling Hyprland, with a top bar Super+Shift+B hides
 #   none      no desktop at all (handled by the installer; there is no folder)
 #
 # "native", the name of the old tiling profile, still works and means tiling.
@@ -367,19 +367,29 @@ desktop_skipped_apps() {
   # The file manager used to be Thunar; an old choice to leave it out still counts.
   raw=${raw//thunar/nautilus}
   for app in $raw; do
-    [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* && " ${out[*]:-} " != *" $app "* ]] && out+=("$app")
+    # Ghostty can be left out by the installer's terminal choice (#596).
+    [[ " $DEMIARCH_OPTIONAL_APPS ghostty " == *" $app "* && " ${out[*]:-} " != *" $app "* ]] && out+=("$app")
   done
   echo "${out[*]:-}"
 }
 
 # desktop_wanted_modules NAME: the profile's modules, without the apps that are turned off.
 desktop_wanted_modules() {
-  local module skipped
+  local module skipped extra
   skipped=" $(desktop_skipped_apps) "
   for module in $(desktop_profile_modules "$1"); do
     [[ $skipped == *" $module "* ]] && continue
     echo "$module"
   done
+  # Extra apps chosen in the installer (#596), after the profile's own modules.
+  [[ $(desktop_profile_name "$1") != none ]] || return 0
+  for extra in $(desktop_extra_apps); do
+    echo "$extra"
+  done
+  # Optional local AI assistant (#610), only after a positive opt-in.
+  if declare -F assistant_wanted >/dev/null && [[ $(assistant_wanted) == yes ]]; then
+    echo local-assistant
+  fi
 }
 desktop_profile_links() { desktop_profile_get "$1" links; }
 
@@ -559,16 +569,56 @@ desktop_write_machine() {
   printf 'wrote the hardware layer to %s\n' "$file"
 }
 
+# desktop_reload_user_systemd HOME: make the desktop account's user manager read newly linked
+# or changed user units. Reloaded on every run because a linked drop-in can change in place.
+# Without a user bus (fresh install, no login) the next login reads the units anyway.
+desktop_reload_user_systemd() {
+  local home=$1 user uid runtime bus
+  local -a cmd=()
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would run systemctl --user daemon-reload"
+    return 0
+  fi
+  [[ -z ${DEMIARCH_DESTDIR:-} ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [[ $EUID -eq 0 ]]; then
+    user=$(config_user) || return 0
+    uid=$(id -u "$user" 2>/dev/null) || return 0
+    runtime=/run/user/$uid
+    bus=unix:path=$runtime/bus
+    if [[ $uid != 0 ]]; then
+      command -v runuser >/dev/null 2>&1 || return 0
+      cmd=(runuser -u "$user" --)
+    fi
+  else
+    uid=$(id -u)
+    runtime=${XDG_RUNTIME_DIR:-}
+    [[ -n $runtime ]] || runtime=/run/user/$uid
+    bus=${DBUS_SESSION_BUS_ADDRESS:-}
+    [[ -n $bus ]] || bus=unix:path=$runtime/bus
+  fi
+  cmd+=(env HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="$runtime"
+        DBUS_SESSION_BUS_ADDRESS="$bus" systemctl --user daemon-reload)
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=2 10 "${cmd[@]}" </dev/null >/dev/null 2>&1 || true
+  else
+    "${cmd[@]}" </dev/null >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 # desktop_link_profile NAME: symlink the profile's files into ~/.config. Each link is
 # "file in core/desktops:path under ~/.config".
 desktop_link_profile() {
-  local name=$1 home source pair
+  local name=$1 home source pair user_units=0
   home=$(config_home)
   for pair in $(desktop_profile_links "$name"); do
     source=$DEMIARCH_ROOT/desktops/${pair%%:*}
     [[ -f $source ]] || die "the $name profile is missing ${pair%%:*}"
     managed_link "$source" "$home/.config/${pair#*:}"
+    [[ ${pair#*:} != systemd/user/* ]] || user_units=1
   done
+  (( user_units == 0 )) || desktop_reload_user_systemd "$home"
 }
 
 # desktop_remove_retired_links: links earlier versions put in ~/.config for files that are
@@ -607,9 +657,9 @@ desktop_remove_retired_links() {
 
 # desktop_link_settings_apps: the shared registry of built-in demiArch settings apps
 # (core/desktops/shared/settings-apps/demiarch-ID.desktop, demiArch #33 and #34). Each entry is
-# linked into the account's ~/.local/share/applications, where the main app launcher (the
-# native app drawer, app-launcher.py) finds it, so the launcher lists the settings apps next to the regular apps. The dA
-# Settings Hub (settings.sh) reads the same files. A new registry file is linked by the next
+# linked into the account's ~/.local/share/applications for desktop tools. The main app launcher
+# (app-launcher.py) leaves out the entries that the dA Settings Hub (settings.sh) lists from
+# the same files (#604). A new registry file is linked by the next
 # converge; a link of ours whose registry file is gone is removed.
 desktop_link_settings_apps() {
   local home dir registry source link target
@@ -932,7 +982,7 @@ desktop_ly_config() {
     case $key in
       animation|animation_frame_delay|animation_timeout_sec|bg|fg|border_fg|error_bg|error_fg|\
       colormix_col1|colormix_col2|colormix_col3|default_input|clock|bigclock|bigclock_12hr|\
-      bigclock_seconds|hide_borders|hide_key_hints|blank_box) ;;
+      bigclock_seconds|hide_borders|hide_key_hints|blank_box|numlock) ;;
       *) continue ;;
     esac
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$tmp"; then
@@ -1339,7 +1389,7 @@ desktop_gtk_dark_settings() {
 
 # ────────────────────────────────────────────────────────────────────────── hyprland plugins ──
 # desktop_plugins_setup: what the hyprland-plugins module runs once the build tools are in.
-# demiArch builds PSY's plugins itself (desktops/shared/hypr/plugins.sh, from the commits listed in
+# demiArch builds the plugins itself (desktops/shared/hypr/plugins.sh, from the commits listed in
 # desktops/shared/hypr/plugins.manifest) as the account, against the headers of the hyprland package,
 # into ~/.local/share/demiarch/plugins. No hyprpm, no root, no sudo, so no password:
 #   - demiarch update / converge / rebuild builds the ones that are missing or stale (a plugin is
@@ -1551,6 +1601,16 @@ desktop_refresh_live_session() {
   if [[ -f $clearance ]] && command -v python3 >/dev/null 2>&1 && [[ -z $stale_clearance ]]; then
     desktop_hyprland_exec "${start_env[@]}" python3 "$clearance" watch \
       || warn "the notification clearance watcher was not started; it starts at the next login"
+  fi
+
+  # Same for the sound output watcher (#605): start it when it is not running yet (a session
+  # from before it existed) or is already fresh; a stale one is restarted below.
+  sound_watch=$home/.config/hypr/sound.sh
+  [[ -x $sound_watch ]] || sound_watch=$DEMIARCH_ROOT/desktops/shared/hypr/sound.sh
+  if [[ -x $sound_watch ]] && command -v python3 >/dev/null 2>&1 &&
+     [[ -z $(session_daemon_stale_pids "$uid" "$home" script sound.py watch "hypr/sound.py hypr/sound.sh") ]]; then
+    desktop_hyprland_exec "${start_env[@]}" "$sound_watch" watch \
+      || warn "the sound output watcher was not started; it starts at the next login"
   fi
 
   desktop_restart_stale_daemons "$uid" "$runtime" "$stale_bar" "$bar_was_running"
@@ -1801,3 +1861,295 @@ desktop_hyprland_exec() {
 source "$DEMIARCH_ROOT/lib/apps.sh"
 # shellcheck source=core/lib/session-daemons.sh
 source "$DEMIARCH_ROOT/lib/session-daemons.sh"
+# Installer app choices per category (#596).
+# shellcheck source=core/lib/app-choices.sh
+source "$DEMIARCH_ROOT/lib/app-choices.sh"
+
+# ───────────────────────────────────────────────────────────── installer app choices (#596) ──
+# desktop_vendor_install NAME URL ARGS...: run a vendor's install script as the account, into
+# its home. A failure is a warning; demiarch converge tries again.
+desktop_vendor_install() {
+  local name=$1 url=$2 home script rc=0
+  shift 2
+  [[ -n ${DEMIARCH_SKIP_PACKAGES:-} ]] && return 0
+  home=$(config_home)
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would install $name with the vendor installer $url"; return 0; fi
+  [[ -d $home ]] || return 0
+  script=$(mktemp)
+  if ! curl -fsSL --proto '=https' "$url" -o "$script"; then
+    rm -f "$script"; warn "$name was not installed: could not download $url"; return 0
+  fi
+  chmod 644 "$script"
+  # shellcheck disable=SC2016  # expanded by the inner bash
+  desktop_as_user env PATH="$home/.local/bin:$PATH" bash -c 'cd "$HOME" && exec bash "$@"' bash "$script" "$@" </dev/null || rc=$?
+  rm -f "$script"
+  (( rc == 0 )) || warn "$name was not installed (the vendor installer exited with $rc); demiarch converge tries again"
+  return 0
+}
+
+desktop_claude_code_setup() {
+  [[ -x $(config_home)/.local/bin/claude ]] && return 0
+  desktop_vendor_install "Claude Code" https://claude.ai/install.sh
+}
+
+desktop_grok_build_setup() {
+  local home
+  home=$(config_home)
+  [[ -x $home/.local/bin/grok ]] && return 0
+  if [[ ! -x $home/.grok/bin/grok ]]; then
+    desktop_vendor_install "Grok Build" https://x.ai/cli/install.sh
+  fi
+  # Grok installs into ~/.grok/bin; make the command available beside the other user commands.
+  if [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_SKIP_PACKAGES:-} && -x $home/.grok/bin/grok && ! -e $home/.local/bin/grok && ! -L $home/.local/bin/grok ]]; then
+    ensure_user_dir "$home/.local/bin"
+    user_home_as_account "$home/.local/bin" ln -s "$home/.grok/bin/grok" "$home/.local/bin/grok"
+  fi
+  return 0
+}
+
+desktop_hermes_setup() {
+  [[ -d $(config_home)/.hermes/hermes-agent ]] || \
+    desktop_vendor_install "Hermes Agent" https://hermes-agent.nousresearch.com/install.sh \
+      --non-interactive --skip-browser --no-gateway-service
+  desktop_hermes_local_model
+}
+
+# desktop_ollama_gpu: cuda, rocm or cpu, from the detected GPUs. NVIDIA wins over AMD.
+desktop_ollama_gpu() {
+  hardware_ensure
+  if [[ " ${HW_GPU_VENDORS:-} " == *" nvidia "* ]]; then echo cuda
+  elif [[ " ${HW_GPU_VENDORS:-} " == *" amd "* ]]; then echo rocm
+  else echo cpu; fi
+}
+
+desktop_ollama_setup() {
+  local gpu pkg
+  gpu=$(desktop_ollama_gpu)
+  case $gpu in cuda) pkg=ollama-cuda ;; rocm) pkg=ollama-rocm ;; *) pkg='' ;; esac
+  if [[ -n $pkg && -z ${DEMIARCH_SKIP_PACKAGES:-} ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would install $pkg for the $gpu GPU"
+    elif [[ -n $(missing "$pkg") ]]; then repo_install "$pkg" || warn "could not install $pkg; Ollama runs on the CPU"; fi
+  fi
+  desktop_hermes_local_model
+}
+
+# desktop_gpu_vram_mib: the largest VRAM size reported by a GPU, in MiB, or 0.
+desktop_gpu_vram_mib() {
+  local f v best=0 root
+  root=$(hardware_root)
+  for f in "$root"/sys/class/drm/card[0-9]*/device/mem_info_vram_total; do
+    [[ -r $f ]] || continue
+    v=$(< "$f")
+    [[ $v =~ ^[0-9]+$ ]] || continue
+    v=$(( v / 1048576 ))
+    (( v > best )) && best=$v
+  done
+  # NVIDIA reports its memory through nvidia-smi rather than AMD's sysfs file.
+  if [[ -z $root ]] && command -v nvidia-smi >/dev/null 2>&1; then
+    while IFS= read -r v; do
+      v=${v//[[:space:]]/}
+      [[ $v =~ ^[0-9]+$ ]] || continue
+      (( v > best )) && best=$v
+    done < <(timeout 10 nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null || true)
+  fi
+  echo "$best"
+}
+
+# desktop_local_model: qwen3.5:9b (a 6.6 GB download) when the GPU can run it. Only a GPU
+# that reports less than 8 GB gets the smaller qwen3.5:4b. When the size cannot be read (for
+# example a driver not loaded in the chroot), use 9b unless there is no supported GPU.
+desktop_local_model() {
+  local vram gpu
+  vram=$(desktop_gpu_vram_mib)
+  gpu=$(desktop_ollama_gpu)
+  if (( vram == 0 )); then
+    if [[ $gpu == cpu ]]; then echo qwen3.5:4b; else echo qwen3.5:9b; fi
+  elif (( vram >= 7500 )); then echo qwen3.5:9b
+  elif [[ $gpu == cuda && -z $(hardware_root) ]] && ! { command -v nvidia-smi >/dev/null 2>&1 && timeout 10 nvidia-smi -L >/dev/null 2>&1; }; then
+    # An integrated AMD GPU reports a little memory; the NVIDIA GPU may not be readable yet.
+    echo qwen3.5:9b
+  else echo qwen3.5:4b; fi
+}
+
+# desktop_hermes_point_model CONFIG: point Hermes Agent at the local model. The vendor installer
+# seeds config.yaml with an empty model section, so fill that section in. Keep a model the
+# account already chose.
+desktop_hermes_point_model() {
+  local cfg=$1 result
+  if [[ -f $cfg ]]; then
+    result=$(awk '
+      function clean(s) {
+        sub(/^[^:]*:[[:space:]]*/, "", s)
+        sub(/[[:space:]]+#.*$/, "", s)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+        gsub(/^["\047]|["\047]$/, "", s)
+        return s
+      }
+      function settings() {
+        print "model:"
+        print "  default: demiarch-local"
+        print "  provider: custom"
+        print "  base_url: http://127.0.0.1:11434/v1"
+        print "  ollama_num_ctx: 65536"
+        print "  context_length: 65536"
+      }
+      { lines[++n]=$0 }
+      /^model:/ { inside=1; next }
+      /^[^[:space:]#]/ { inside=0 }
+      inside && /^[[:space:]]+(default|model|provider):/ {
+        value=clean($0)
+        if (value != "" && value != "auto" && value != "null") custom=1
+      }
+      END {
+        if (custom) { for(i=1;i<=n;i++) print lines[i]; exit }
+        inside=0; written=0
+        for(i=1;i<=n;i++) {
+          line=lines[i]
+          if (line ~ /^model:/) { settings(); written=1; inside=1; continue }
+          if (line ~ /^[^[:space:]#]/) inside=0
+          if (inside && line ~ /^[[:space:]]+(default|model|provider|base_url|ollama_num_ctx|context_length):/) continue
+          print line
+        }
+        if (!written) settings()
+      }' "$cfg")
+  else
+    result=$'model:\n  default: demiarch-local\n  provider: custom\n  base_url: http://127.0.0.1:11434/v1\n  ollama_num_ctx: 65536\n  context_length: 65536'
+  fi
+  printf '%s\n' "$result" | user_home_write "$cfg"
+}
+
+# desktop_hermes_local_model: when Ollama and Hermes Agent are both chosen, pull a model sized
+# to the VRAM, give it a 64K context, and point Hermes at it. Runs from both modules' setup,
+# and does the work once.
+desktop_hermes_local_model() {
+  desktop_app_chosen ollama && desktop_app_chosen hermes || return 0
+  [[ -n ${DEMIARCH_SKIP_PACKAGES:-} ]] && return 0
+  local home model marker started=0 ok=1 i
+  home=$(config_home)
+  marker=$home/.local/state/demiarch/hermes-local-model
+  [[ -f $marker ]] && return 0
+  model=$(desktop_local_model)
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would pull $model for Ollama, give it a 64K context, and point Hermes Agent at it"
+    return 0
+  fi
+  [[ -d $home/.hermes/hermes-agent ]] || return 0
+  command -v ollama >/dev/null || { warn "Ollama is not installed, so Hermes Agent has no local model yet"; return 0; }
+  if ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    if [[ $EUID -eq 0 ]] && id ollama >/dev/null 2>&1; then
+      # Use the same model store as Arch's ollama.service, also inside the install chroot.
+      install -d -o ollama -g ollama -m 755 /var/lib/ollama
+      runuser -u ollama -- env HOME=/var/lib/ollama OLLAMA_MODELS=/var/lib/ollama OLLAMA_HOST=127.0.0.1:11434 ollama serve >/dev/null 2>&1 &
+    else
+      ollama serve >/dev/null 2>&1 &
+    fi
+    started=$!
+    for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break; sleep 1; done
+  fi
+  if desktop_as_user ollama pull "$model" >/dev/null 2>&1; then
+    user_home_as_account "$home/.local/state" mkdir -p "$home/.local/state/demiarch"
+    printf 'FROM %s\nPARAMETER num_ctx 65536\n' "$model" | user_home_write "$home/.local/state/demiarch/Modelfile"
+    desktop_as_user ollama create demiarch-local -f "$home/.local/state/demiarch/Modelfile" >/dev/null 2>&1 || ok=0
+  else
+    ok=0
+  fi
+  if (( started )); then kill "$started" 2>/dev/null || true; wait "$started" 2>/dev/null || true; fi
+  (( ok )) || { warn "could not prepare the local model for Hermes Agent; demiarch converge tries again"; return 0; }
+  local cfg=$home/.hermes/config.yaml
+  user_home_as_account "$home/.hermes" mkdir -p "$home/.hermes"
+  desktop_hermes_point_model "$cfg"
+  printf '%s\n' "$model" | user_home_write "$marker"
+  echo "Hermes Agent uses the local model $model with a 64K context"
+}
+
+# desktop_write_app_choices: save which browser, terminal and file manager the key bindings
+# follow, in ~/.local/state/demiarch/app-choices. Written only when a choice differs from the
+# defaults, so a default install keeps no such file and behaves as before.
+desktop_write_app_choices() {
+  local home browser terminal files dst text=''
+  home=$(config_home)
+  dst=$home/.local/state/demiarch/app-choices
+  browser=$(desktop_category_pick browsers brave-origin chrome firefox || true)
+  terminal=$(desktop_category_pick terminals ghostty kitty || true)
+  files=$(desktop_category_pick files nautilus thunar || true)
+  [[ -z $browser || $browser == brave-origin ]] || text+="browser=$browser"$'\n'
+  [[ -z $terminal || $terminal == ghostty ]] || text+="terminal=$terminal"$'\n'
+  [[ -z $files || $files == nautilus ]] || text+="files=$files"$'\n'
+  # Nothing chosen in a category: the key opens the app launcher instead of a missing app.
+  [[ -n $browser ]] || text+=$'browser=none\n'
+  [[ -n $terminal ]] || text+=$'terminal=none\n'
+  [[ -n $files ]] || text+=$'files=none\n'
+  if [[ -z $text ]]; then
+    if [[ -f $dst && -z ${DEMIARCH_DRY_RUN:-} ]]; then
+      user_home_guard "$dst" parents
+      user_home_as_account "$dst" rm -f "$dst"
+      desktop_reload_app_choices
+    fi
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then printf 'would follow these app choices:\n%s' "$text"; return 0; fi
+  [[ -d $home ]] || return 0
+  user_home_as_account "$home/.local/state" mkdir -p "$home/.local/state/demiarch"
+  local changed=1
+  if [[ -f $dst ]] && printf '%s' "$text" | cmp -s - "$dst"; then changed=0; fi
+  printf '%s' "$text" | user_home_write "$dst"
+  if (( changed )); then desktop_reload_app_choices; fi
+  return 0
+}
+
+# desktop_reload_app_choices: key bindings read the saved app choices when Hyprland loads its
+# config, so reload a live session after the file changes (#643). Skipped for dry runs, when
+# DEMIARCH_DESTDIR points at another root, and outside Hyprland. A failed reload is not an error.
+desktop_reload_app_choices() {
+  [[ -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_DESTDIR:-} ]] || return 0
+  [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1 || return 0
+  hyprctl reload >/dev/null 2>&1 || true
+  return 0
+}
+
+# desktop_apply_app_defaults: the default browser and file manager follow the choice when the
+# default app of that category was left out.
+desktop_apply_app_defaults() {
+  [[ -z ${DEMIARCH_DRY_RUN:-} ]] || return 0
+  command -v xdg-mime >/dev/null || return 0
+  local browser files unit current desk
+  browser=$(desktop_category_pick browsers brave-origin chrome firefox || true)
+  if [[ -n $browser && $browser != brave-origin ]]; then
+    current=$(desktop_as_user xdg-mime query default x-scheme-handler/https 2>/dev/null || true)
+    if [[ -z $current || $current == brave-origin.desktop || $current == firefox.desktop ]]; then
+      desk=firefox.desktop
+      [[ $browser == chrome ]] && desk=google-chrome.desktop
+      for unit in x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml; do
+        desktop_as_user xdg-mime default "$desk" "$unit" || true
+      done
+    fi
+  fi
+  files=$(desktop_category_pick files nautilus thunar || true)
+  if [[ $files == thunar ]]; then
+    current=$(desktop_as_user xdg-mime query default inode/directory 2>/dev/null || true)
+    if [[ -z $current || $current == org.gnome.Nautilus.desktop ]]; then
+      desktop_as_user xdg-mime default thunar.desktop inode/directory || true
+    fi
+  fi
+  return 0
+}
+
+# desktop_finish_app_choices: after the desktop modules, save the apps the key bindings open
+# and set the default browser and file manager. Old installs without these choices are left alone.
+desktop_finish_app_choices() {
+  [[ -z ${DEMIARCH_SKIP_CONFIGS:-} ]] || return 0
+  desktop_has_app_choices || return 0
+  desktop_write_app_choices
+  local home marker
+  home=$(config_home)
+  marker=$home/.local/state/demiarch/app-defaults
+  # Set defaults once, so a later choice made in the desktop itself stays.
+  if [[ -z ${DEMIARCH_DRY_RUN:-} && -d $home && ! -f $marker && -f $home/.local/state/demiarch/app-choices ]]; then
+    desktop_apply_app_defaults
+    printf '1\n' | user_home_write "$marker"
+  fi
+  return 0
+}
+
+# shellcheck source=core/lib/assistant.sh
+source "$DEMIARCH_ROOT/lib/assistant.sh"

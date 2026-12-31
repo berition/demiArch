@@ -3,8 +3,8 @@
 
 Inspect and change the ly login screen: the background preset (the default is a soft dA
 purple gradient), the animation, the colors, the field focused first, the clocks, and the
-borders, key hints and box background. Every change goes through this file, so the window
-and the command line behave the same.
+borders, key hints, box background and Num Lock. Every change goes through this file, so
+the window and the command line behave the same.
 
   ly-settings.py                      the settings window
   ly-settings.py --dump               the current settings as JSON (no display needed)
@@ -68,6 +68,7 @@ KEYS = {
     "hide_borders": ("bool", None),
     "hide_key_hints": ("bool", None),
     "blank_box": ("bool", None),
+    "numlock": ("bool", None),
 }
 ORDER = list(KEYS)
 
@@ -92,6 +93,7 @@ LY_DEFAULTS = {
     "hide_borders": "false",
     "hide_key_hints": "false",
     "blank_box": "true",
+    "numlock": "true",
 }
 
 # The soft dA purple gradient: ly 1.4.1 has no static gradient, so colormix with three close
@@ -591,7 +593,7 @@ class LoginScreenSettings:
     COLOR_KEYS = ("bg", "fg", "border_fg", "error_bg", "error_fg",
                   "colormix_col1", "colormix_col2", "colormix_col3")
 
-    def __init__(self, dg, Gtk, Gdk, GLib, path):
+    def __init__(self, dg, Gtk, Gdk, GLib, path, host=None):
         self.dg, self.Gtk, self.Gdk, self.GLib = dg, Gtk, Gdk, GLib
         self.path = path
         self.loading = True
@@ -603,7 +605,8 @@ class LoginScreenSettings:
         self.auth_respond = None
         self.auth_attempts = 0
         self.auth_cancelled = False
-        self.win = dg.SettingsWindow("Login Screen", 640, 700,
+        # host: an EmbeddedSettingsPage of the combined Settings window (#661).
+        self.win = host if host is not None else dg.SettingsWindow("Login Screen", 640, 700,
                                      subtitle="The ly login screen: background, colors and layout")
         self.win.add_header_button("Reset to demiArch defaults", self.on_reset)
         self.win.connect("destroy", self.on_destroy)
@@ -678,6 +681,7 @@ class LoginScreenSettings:
                  "colormix_col2": "Gradient color 2", "colormix_col3": "Gradient color 3"}
         for key in self.COLOR_KEYS:
             row = Gtk.Box(spacing=8)
+            row.demiarch_row_id = key  # Settings window Advanced list (#661)
             row.pack_start(Gtk.Label(label=names[key], xalign=0), True, True, 0)
             entry = Gtk.Entry()
             entry.set_width_chars(12)
@@ -694,6 +698,7 @@ class LoginScreenSettings:
         self.default_input = self.combo_row(card, "Focus first", INPUTS, "default_input")
         self.bigclock = self.combo_row(card, "Big clock", BIGCLOCKS, "bigclock")
         row = Gtk.Box(spacing=8)
+        row.demiarch_row_id = "clock"  # Settings window Advanced list (#661)
         row.pack_start(Gtk.Label(label="Clock format (strftime, null hides it)", xalign=0), True, True, 0)
         self.clock = Gtk.Entry()
         self.clock.connect("activate", self.on_clock)
@@ -708,6 +713,7 @@ class LoginScreenSettings:
             ("hide_borders", "Hide the box borders", ""),
             ("hide_key_hints", "Hide the key hints", "The power keys shown at the bottom"),
             ("blank_box", "Solid box background", "Off makes the login box transparent"),
+            ("numlock", "Start with Num Lock on", "Turn on Num Lock for the login screen"),
         ):
             self.switches[key] = self.switch_row(card, title, sub, key)
 
@@ -732,6 +738,7 @@ class LoginScreenSettings:
 
     def spin_row(self, card, title, lo, hi, key):
         row = self.Gtk.Box(spacing=8)
+        row.demiarch_row_id = key  # Settings window Advanced list (#661)
         row.pack_start(self.Gtk.Label(label=title, xalign=0), True, True, 0)
         spin = self.Gtk.SpinButton.new_with_range(lo, hi, 1)
         spin.set_digits(0)

@@ -7,6 +7,8 @@
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_VIRT DEMIARCH_KEYMAP DEMIARCH_DRY_RUN
+# The host's XDG dirs must not leak into checks that set their own HOME.
+unset XDG_CONFIG_HOME XDG_STATE_HOME
 
 tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$tests_directory/..
@@ -146,11 +148,13 @@ ghostty_is_the_terminal() {
     [[ " $(desktop_profile_modules "$name") " != *" kitty "* ]] || return 1
   done
   [[ $(module_get screensaver repo) == *ghostty* && $(module_get screensaver repo) != *kitty* ]] || return 1
-  grep -q 'local term = "ghostty"' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal")' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  # shellcheck disable=SC2016  # a literal $, not an expansion
+  grep -qF 'for candidate in "$terminal" ghostty kitty ' "$repo/desktops/shared/hypr/app-open.sh" || return 1
   hits=$(grep -l 'kitty --class\|exec kitty\|"kitty ' "$repo"/desktops/shared/hypr/*.sh \
     "$repo"/desktops/shared/waybar/updates.sh "$repo"/desktops/shared/hypr/*.lua 2>/dev/null || true)
   [[ -z $hits ]] || return 1
-  grep -q 'ghostty --class=org.demiarch.float' "$repo/desktops/shared/waybar/updates.sh" \
+  grep -qF '"${_upd_terminal[@]}" --class=org.demiarch.float' "$repo/desktops/shared/waybar/updates.sh" \
     && grep -q 'class=org.demiarch.screensaver' "$repo/desktops/shared/hypr/screensaver.sh" \
     && grep -q 'org.demiarch.float' "$repo/desktops/shared/hypr/rules.lua" \
     && grep -q 'org.demiarch.screensaver' "$repo/desktops/shared/hypr/rules.lua" \
@@ -174,13 +178,10 @@ ghostty_config_written_once() {
 # The default apps a person can turn off: the installer's list and the apps page agree, and
 # each one is a module both desktops install.
 optional_apps_agree() {
-  local wizard app line apps=''
-  wizard=$(sed -n '/^WIZ_APPS=(/,/^)/p' "$repo/lib/wizard.sh")
-  while read -r line; do
-    [[ $line == '"'*'|'* ]] || continue
-    line=${line#\"}; apps+="${line%%|*} "
-  done <<< "$wizard"
-  [[ ${apps% } == "$DEMIARCH_OPTIONAL_APPS" ]] || return 1
+  local app
+  for app in $DEMIARCH_OPTIONAL_APPS ghostty; do
+    grep -qE "^[[:space:]]*\"$app\|" "$repo/lib/app-choices.sh" || return 1
+  done
   for app in btop nvim spotify vesktop steam; do
     [[ " $DEMIARCH_OPTIONAL_APPS " == *" $app "* ]] || return 1
     [[ " $(desktop_profile_modules floating) " == *" $app "* ]] || return 1
@@ -314,7 +315,8 @@ fonts_are_maple_with_standards() {
   ! grep -rIqi 'cartograph' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" || return 1
   # JetBrainsMono Nerd Font is allowed only as the fallback right after Maple Mono NF in the bar CSS.
   ! grep -rIni 'jetbrains' "$repo/desktops" "$repo/packages" "$repo/lib" "$repo/tools" \
-    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", ' | grep -q .
+    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:  font-family: "Maple Mono NF", "JetBrainsMono Nerd Font", ' \
+    | grep -v 'hypr/demiarch-bar\.py:[0-9]*:.*"Maple Mono NF, JetBrainsMono Nerd Font, ' | grep -q .
 }
 
 # Window placement is on both installs now (one desktop, two modes): windowpos.py only moves
@@ -465,8 +467,8 @@ amd_iommu_pt() {
 keys_shared() {
   local b=$repo/desktops/shared/hypr/binds.lua key
   local common=$repo/desktops/shared/hypr/mode-common.lua
-  for key in '"SUPER + T", hl.dsp.exec_cmd(term)' '"SUPER + B", hl.dsp.exec_cmd("brave-origin --new-window")' \
-      '"SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window")' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
+  for key in '"SUPER + T", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind terminal"' '"SUPER + B", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' \
+      '"SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' '"SUPER + SHIFT + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle")' \
       '"SUPER + G", hl.dsp.exec_cmd("grok-bot")' '"SUPER + Q", hl.dsp.window.close()' '"SUPER + ALT + S"' '"SUPER + ALT + B"' \
       '"SUPER + F" .. i, hl.dsp.window.move'; do
     grep -qF "$key" "$b" || return 1
@@ -523,7 +525,7 @@ loading_stubs() {
   chmod +x "$s"/*
 }
 loading_run() {  # loading_run [seconds]: run "loading.sh start" with a short timeout
-  HOME=$work/load-home XDG_RUNTIME_DIR=$work XDG_STATE_HOME=$work/load-state DEMIARCH_LOADING_TIMEOUT=${1:-2} \
+  HOME=$work/load-home XDG_CONFIG_HOME=$work/load-home/.config XDG_RUNTIME_DIR=$work XDG_STATE_HOME=$work/load-state DEMIARCH_LOADING_TIMEOUT=${1:-2} \
     PATH=$work/load-stubs:$PATH timeout 20 "$repo/desktops/shared/hypr/loading.sh" start
 }
 loading_screen_works() {
@@ -542,11 +544,11 @@ loading_screen_works() {
   [[ ! -e $work/overlay ]] && (( ($(date +%s%N) - start) < 2000000000 )) || return 1
   # off: it never starts; on: it does again
   rm -f "$work/self-ends" "$work/not-ready"
-  HOME=$work/load-home "$repo/desktops/shared/hypr/loading.sh" off >/dev/null
+  HOME=$work/load-home XDG_CONFIG_HOME=$work/load-home/.config "$repo/desktops/shared/hypr/loading.sh" off >/dev/null
   [[ -e $work/load-home/.config/hypr/loading.disable ]] || return 1
   loading_run 5 || return 1
   [[ ! -e $work/overlay ]] || return 1
-  HOME=$work/load-home "$repo/desktops/shared/hypr/loading.sh" on >/dev/null
+  HOME=$work/load-home XDG_CONFIG_HOME=$work/load-home/.config "$repo/desktops/shared/hypr/loading.sh" on >/dev/null
   DEMIARCH_LOADING=0 loading_run 5 || return 1
   [[ ! -e $work/overlay ]]
 }
@@ -733,7 +735,7 @@ waybar_replaces_hyprpanel() {
   grep -q 'bar.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q 'notifications.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q '"SUPER + SHIFT + B".*bar.sh toggle' "$repo/desktops/shared/hypr/binds.lua" \
-    && grep -q '"SUPER + B".*brave-origin' "$repo/desktops/shared/hypr/binds.lua" \
+    && grep -q '"SUPER + B".*app-open.sh --keybind browser' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q 'signal_bar USR1' "$repo/desktops/shared/hypr/bar.sh" \
     && grep -q 'bar.hide' "$repo/desktops/shared/hypr/bar.sh" \
     && [[ -x $repo/desktops/shared/hypr/bar.sh && -x $repo/desktops/shared/hypr/power.sh ]] \
@@ -803,7 +805,7 @@ ly_replaces_sddm() {
   grep -q '^bigclock = en$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^border_fg = 0x00b9a8f7$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^fg = 0x00e4e1e9$' "$repo/packages/ly/config.ini" || return 1
-  grep -q '^colormix_col1 = 0x00141218$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^colormix_col1 = 0x002a1d55$' "$repo/packages/ly/config.ini" || return 1
   grep -qF 'waylandsessions = /etc/ly/wayland-sessions' "$repo/packages/ly/config.ini" || return 1
   grep -qx 'xinitrc = null' "$repo/packages/ly/config.ini" || return 1
   grep -qx 'xsessions = null' "$repo/packages/ly/config.ini" || return 1
@@ -825,7 +827,7 @@ brave_is_the_browser() {
   [[ $(module_get brave-origin aur) == brave-origin-bin ]] || return 1
   [[ $(aur_vetted_maintainer brave-origin-bin) == brave ]] || return 1
   [[ $(module_get brave-origin setup) == browser_brave_origin_setup ]] || return 1
-  grep -q '"SUPER + W", hl.dsp.exec_cmd("brave-origin' "$repo/desktops/shared/hypr/binds.lua" || return 1
+  grep -qF '"SUPER + W", hl.dsp.exec_cmd(hypr .. "app-open.sh --keybind browser"' "$repo/desktops/shared/hypr/binds.lua" || return 1
   ! grep -q 'firefox' "$repo/desktops/shared/hypr/binds.lua" || return 1
   # Vimium, Enhancer for YouTube and Dark Reader are force-installed by a managed policy.
   jq -e '.ExtensionInstallForcelist | length == 3' "$repo/packages/browser/extensions.json" >/dev/null || return 1
@@ -902,7 +904,7 @@ wallpaper_colors() {
     && [[ -x $repo/desktops/shared/hypr/wallpaper.sh ]]
 }
 
-# PSY's plugins on both desktops, hyprbars too (off in Tiling mode), and every plugin setting is
+# Plugins on both desktops, hyprbars too (off in Tiling mode), and every plugin setting is
 # guarded so a machine without them still loads its config.
 plugins_ok() {
   local name script=$repo/desktops/shared/hypr/plugins.sh lua=$repo/desktops/shared/hypr/plugins.lua
@@ -1410,7 +1412,7 @@ check "the Grok Bot updater validates the feed, builds as the user and installs 
 check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
 check "a hand-copied update-grok-bot is replaced by the demiArch one" grok_bot_adopts_old_updater
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
-check "both desktops get PSY's plugins, floating adds title bars, all guarded" plugins_ok
+check "both desktops get the plugins, floating adds title bars, all guarded" plugins_ok
 
 # #119: windows whose apps draw their own title bar get no second one from hyprbars. The patched
 # hyprbars hides its bar on them (hide_on_csd), turned on in Floating, where the bars are on.
@@ -1458,6 +1460,7 @@ mode_fresh() {  # PROFILE: a home whose install started in PROFILE, with no save
 }
 mode_run() {
   env PATH="$work/mode-stubs:$PATH" HOME="$work/mode-home" DEMIARCH_ROOT="$repo" \
+    XDG_CONFIG_HOME="$work/mode-home/.config" XDG_STATE_HOME="$work/mode-home/.local/state" \
     MODE_CALLS="$work/mode-calls" MODE_CLIENTS="$work/mode-clients.json" \
     HYPRLAND_INSTANCE_SIGNATURE="${MODE_HYPR-test}" "$repo/tools/mode" "$@" 2>&1
 }
@@ -1662,7 +1665,7 @@ minimized_taskbar_wired() {
   grep -q 'minimize.sh adopt' "$common" || return 1
   ! grep -v '^\s*--' "$common" | grep -q 'special:minimized' || return 1
   ! grep -q 'hl.on("window.active", restore)' "$common" || return 1
-  grep -q 'minimize_sh" restore' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
+  grep -q 'minimize_sh" --keep-cursor restore' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
   grep -q 'demiarch-minimized' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
   ! grep -q 'special:minimized", follow' "$repo/desktops/shared/waybar/taskbar.sh" || return 1
 }
@@ -1672,7 +1675,7 @@ check "minimized windows: minimize.sh is linked and wired into the keys, hyprbar
 # Super+D no longer shows the minimized windows, and has no replacement binding yet.
 super_d_e_keybinds() {
   local d common=$repo/desktops/shared/hypr/mode-common.lua
-  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
+  grep -q 'hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))' "$common" && grep -q 'files_command = hypr .. "app-open.sh --keybind files"' "$common" || return 1
   grep -q 'hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   grep -q 'hl.bind("SUPER + V", hl.dsp.window.float({ action = "toggle" }))' "$common" || return 1
   ! grep -q 'hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))' "$common" || return 1
@@ -1787,6 +1790,8 @@ check "screensaver with rofi, fullscreen, cursor restore and mouse dismiss (mock
 # making it fullscreen, so closing it does not reflow tiled windows in Tiling mode (mocked).
 check "screensaver always floating, so tiled windows do not reflow (mocked)" \
   bash "$repo/tests/test-screensaver-float-379.sh"
+# Screensaver slideshow (demiArch #599): mode setting and display-only rotation pictures.
+check "screensaver slideshow: mode, rotation pictures, display only and dismissal" python3 "$repo/tests/test-screensaver-slideshow-599.py"
 # Startup manager (demiArch #162): the Startup settings app in the registry, the command line
 # and saved list, launching each item onto its chosen workspace, the dry run, and the last action.
 check "startup manager: command line, saved items, workspace launch, dry run and hub entry (mocked)" \
@@ -1945,6 +1950,8 @@ with tempfile.TemporaryDirectory() as d:
         fh.write("@define-color primary #a1a2a3;\n@define-color tertiary #b1b2b3;\n")
         fh.write("@define-color urgent #c1c2c3;\n")
     os.symlink(os.path.abspath(sys.argv[1]), os.path.join(cfg, "style.css"))
+    # style.css imports the panel-offset file that notifications.sh creates at login (#384).
+    open(os.path.join(cfg, "demiarch-panel-offset.css"), "w", encoding="utf-8").close()
     p = Gtk.CssProvider()
     p.connect("parsing-error", lambda _p, _s, err: errors.append(str(err)))
     p.load_from_path(os.path.join(cfg, "style.css"))
@@ -1961,7 +1968,28 @@ matugen_post_hooks_time_out() {
   post_hooks=$(sed -n "s/^post_hook = '\(.*\)'$/\1/p" "$matugen_cfg")
   [[ -n $post_hooks ]] || return 1
   while IFS= read -r hook; do
-    [[ $hook =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
+    # A hook may group commands: "(timeout 5 a || timeout 5 b || true); timeout 20 c".
+    # Every command in it must start with timeout.
+    local part
+    local -a parts=()
+    IFS=';' read -ra parts <<< "$hook"
+    for part in "${parts[@]}"; do
+      local piece
+      local -a pieces=()
+      part=${part//||/$'
+'}
+      part=${part//&&/$'
+'}
+      while IFS= read -r piece; do
+        piece=${piece#"${piece%%[![:space:]]*}"}
+        piece=${piece#\(}
+        piece=${piece#"${piece%%[![:space:]]*}"}
+        piece=${piece%\)}
+        piece=${piece%"${piece##*[![:space:]]}"}
+        [[ -z $piece || $piece == true ]] && continue
+        [[ $piece =~ ^timeout\ [0-9]+\  ]] || { echo "not bounded: $hook"; return 1; }
+      done <<< "$part"
+    done
   done <<< "$post_hooks"
   grep -q "^post_hook = 'timeout 5 swaync-client -rs " "$matugen_cfg" && grep -q "^post_hook = 'timeout 5 hyprctl reload " "$matugen_cfg"
 }
@@ -1980,7 +2008,7 @@ check "network manager: native GTK3 app, nmcli backend, Waybar + Settings Hub wi
 check "bar panels: Network, Sound and Bluetooth corner panels, GTK3 apps, hub + bar wiring (mocked)" \
   bash "$repo/tests/test-bar-panels.sh"
 
-# fastfetch: PSY's Dec 12 config with the dA logo, psy-gradient, bash and nushell integration,
+# fastfetch: the Dec 12 config with the dA logo, psy-gradient, bash and nushell integration,
 # and the matugen _base.conf palette.
 check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, profiles and matugen _base.conf" \
   bash "$repo/tests/test-fastfetch.sh"
@@ -1988,6 +2016,8 @@ check "fastfetch: dA logo config, psy-gradient fallbacks, bash/nushell banner, p
 # Optical S/PDIF (IEC958) default output (demiArch #78): the WirePlumber drop-in lowers the
 # priority of alsa_output.*iec958* sinks, the pipewire module links it, and the recovery step
 # moves a session stuck on IEC958 off it without touching analog or headless machines.
+check "sound: outputs on other card profiles, saved choice, auto HDMI, hotplug watcher (#605, mocked)" \
+  bash "$repo/tests/test-sound-outputs-605.sh"
 check "sound: IEC958 is not the default output, stuck installs recover on update (#78, mocked)" \
   bash "$repo/tests/test-wireplumber-iec958.sh"
 
