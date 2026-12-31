@@ -90,7 +90,8 @@ class RulesTests(unittest.TestCase):
     def test_calendar_rule(self):
         body = self.rule_for("bar-calendar-popup")
         self.assertIn("panel[.]calendar", body)
-        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "51" }',
+        for field in ("float = true", "pin = true", 'move = { "monitor_w/2-window_w/2", "48" }',
+                      "border_size = 0", "no_shadow = true", "no_blur = true",
                       "persistent_size = false", "no_anim = true", 'tag = "+no-place"'):
             self.assertIn(field, body)
 
@@ -244,16 +245,16 @@ class GtkTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}), \
              mock.patch.object(dg, "hyprctl_json", side_effect=query):
-            expected = 1080 - 88 - 16 - 6
+            expected = 1080 - 88 - 16
             self.assertEqual(win.available_height(), expected)
             self.assertEqual(win.available_height(), expected)
             self.assertEqual(win.available_height(), expected)
-            self.assertEqual(calls, ["monitors", "cursorpos", "getoption"])
+            self.assertEqual(calls, ["monitors", "cursorpos"])
             with mock.patch.object(win, "_fit_height", side_effect=win.available_height), \
                  mock.patch.object(win, "_show_backdrop"), \
                  mock.patch.object(Gtk.Window, "show_all"):
                 win.show_all()
-            self.assertEqual(calls, ["monitors", "cursorpos", "getoption"] * 2)
+            self.assertEqual(calls, ["monitors", "cursorpos"] * 2)
         win.destroy()
         self.pump()
 
@@ -353,10 +354,10 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertTrue(moved)
         self.assertEqual(len(guards), 1)
         # Work area on HDMI-A-1: x=-1920, y=44, w=1920, h=992.
-        # inset = 8 + 3 = 11 -> tx = -1920 + 1920 - 420 - 11 = -431
-        # ty = 44 + 992 - 300 - 11 = 725
+        # border_size = 0 in Hyprland -> inset = 8 -> tx = -1920 + 1920 - 420 - 8 = -428
+        # ty = 44 + 992 - 300 - 8 = 728
         self.assertEqual(dispatched, [
-            "hl.dsp.window.move({ x = -431, y = 725, window = 'address:0xabc' })",
+            "hl.dsp.window.move({ x = -428, y = 728, window = 'address:0xabc' })",
         ])
 
     def test_fractional_scale_and_rotated_monitor_placement(self):
@@ -423,10 +424,10 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertTrue(placer.place_once())
         # Height grows by 40: Hyprland shifts at by -20, over the 12px drag threshold.
         client["size"] = [420, 260]
-        client["at"] = [1489, 805 - 20]
+        client["at"] = [1492, 808 - 20]
         self.assertTrue(placer.place_once())
         self.assertFalse(placer._user_dragged)
-        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 765, window = 'address:0x1' })")
+        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1492, y = 768, window = 'address:0x1' })")
 
     def test_shrink_dispatches_resize_to_fitted_size(self):
         dg = self.dg
@@ -480,10 +481,10 @@ class RuntimePlacementTests(unittest.TestCase):
             "hl.dsp.window.resize({ x = 420, y = 220, window = 'address:0x1' })",
             dispatched,
         )
-        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 805, window = 'address:0x1' })")
+        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1492, y = 808, window = 'address:0x1' })")
 
         # Growing: a stale smaller allocation must not shrink the window back.
-        client["at"] = [1489, 805]
+        client["at"] = [1492, 808]
         client["size"] = [420, 220]
         placer._last_alloc = (420, 220)
         placer.set_fitted_size(420, 300, True)
@@ -629,15 +630,15 @@ class RuntimePlacementTests(unittest.TestCase):
             None, "southeast", "org.demiarch.panel.southeast",
             gap=8, hypr_query=fake_query, hypr_dispatch=dispatched.append, pid=99,
         )
-        # Initial placement for height 220: ty = 44 + 992 - 220 - 11 = 805
+        # Initial placement for height 220 (border=0): ty = 44 + 992 - 220 - 8 = 808
         self.assertTrue(placer.place_once())
-        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 805, window = 'address:0x1' })")
+        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1492, y = 808, window = 'address:0x1' })")
 
-        # Async content grows panel to height 460 -> should re-anchor upward to y = 565
-        client["at"] = [1489, 805]
+        # Async content grows panel to height 460 -> should re-anchor upward to y = 568
+        client["at"] = [1492, 808]
         client["size"] = [420, 460]
         self.assertTrue(placer.place_once())
-        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1489, y = 565, window = 'address:0x1' })")
+        self.assertEqual(dispatched[-1], "hl.dsp.window.move({ x = 1492, y = 568, window = 'address:0x1' })")
 
         # User drags popup to (600, 300), then content resizes again -> must NOT snap back
         client["at"] = [600, 300]
@@ -754,16 +755,16 @@ class RuntimePlacementTests(unittest.TestCase):
             gap=8, hypr_query=fake_query, hypr_dispatch=fake_dispatch, pid=42,
         )
         placer.schedule = lambda initial=False: None
-        # Initial map moves 460x104 from [812, 652] to [809, 641] (gap=8 + border=3).
+        # Initial map moves 460x104 from [812, 652] to [812, 644] (gap=8, border=0).
         self.assertTrue(placer.place_once())
-        self.assertEqual(client["at"], [809, 641])
+        self.assertEqual(client["at"], [812, 644])
 
         # Async nmcli render grows Network to 630x449; even if fitted_size asks for 460x449,
         # Hyprland clamps width to 630 and place_once reads back 630x449 so right/bottom fit.
         client["size"] = [630, 449]
         placer.set_fitted_size(460, 449, True)
         self.assertTrue(placer.place_once())
-        self.assertEqual(client["at"], [639, 296])
+        self.assertEqual(client["at"], [642, 299])
         self.assertLessEqual(client["at"][0] + client["size"][0] + 3, 1280)
         self.assertLessEqual(client["at"][1] + client["size"][1] + 3, 800 - 44)
         self.assertGreaterEqual(client["at"][0] - 3, 0)
@@ -827,7 +828,10 @@ class RuntimePlacementTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0)
                 self.assertEqual(res.stdout.strip(), "OPENED")
                 self.assertIsNotNone(sound_proc.wait(timeout=2))
-                self.assertFalse(os.path.exists(pidfile))
+                self.assertTrue(os.path.exists(pidfile))
+                with open(pidfile, encoding="utf-8") as fh:
+                    claimed = fh.read().strip().split()
+                self.assertEqual(claimed[0], target)
 
             # Second click on the same panel closes it and does not reopen.
             sound_proc = subprocess.Popen(["sleep", "30"])
@@ -988,6 +992,7 @@ class RuntimePlacementTests(unittest.TestCase):
             "hl.dsp = { window = {",
             "  move = function(t) return { kind = 'move', x = t.x, y = t.y } end,",
             "  resize = function(t) return { kind = 'resize', x = t.x, y = t.y } end,",
+            "  tag = function(t) return { kind = 'tag', tag = t.tag } end,",
             "} }",
             "function hl.dispatch(t) moves[#moves+1] = t end",
             "function hl.get_cursor_pos() return { x = %s, y = %s } end" % cursor,
@@ -1000,7 +1005,7 @@ class RuntimePlacementTests(unittest.TestCase):
             "  size = { x = %s, y = %s }," % size,
             "}",
             "handlers['window.open'](w)",
-            "for _, m in ipairs(moves) do print(m.kind, m.x, m.y) end",
+            "for _, m in ipairs(moves) do if m.kind == 'move' or m.kind == 'resize' then print(m.kind, m.x, m.y) end end",
             "print('handler_left', handlers['window.open'] ~= nil)",
         ])
         try:
@@ -1231,12 +1236,12 @@ class RuntimePlacementTests(unittest.TestCase):
                 "id": 0, "name": "Virtual-1", "x": 0, "y": 0,
                 "width": 1280, "height": 800, "scale": 1.0, "transform": 0,
                 "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
-            }, (639, 296)),
+            }, (642, 299)),
             ({
                 "id": 1, "name": "HEADLESS-2", "x": -1280, "y": 0,
                 "width": 1920, "height": 1080, "scale": 1.5, "transform": 0,
                 "reserved": [0, 44, 0, 44], "focused": True, "disabled": False,
-            }, (-641, 216)),
+            }, (-638, 219)),
             ({
                 "id": 2, "name": "HEADLESS-2", "x": -720, "y": 0,
                 "width": 1920, "height": 1080, "scale": 1.5, "transform": 1,
@@ -1252,7 +1257,7 @@ class RuntimePlacementTests(unittest.TestCase):
             placer = self._growth_placer(mon, client, dispatched)
             adjusted = self.dg.monitor_with_bar_reservation(mon)
             tx, ty = self.dg.compute_popup_position(
-                "southeast", 630, 449, adjusted, gap=8, border=3,
+                "southeast", 630, 449, adjusted, gap=8, border=0,
             )
             if expect is not None:
                 self.assertEqual((tx, ty), expect)
@@ -1261,7 +1266,7 @@ class RuntimePlacementTests(unittest.TestCase):
             self.assertLessEqual(tx + 630, mx + mw)
             # Grown around the centre from the 460x104 corner, then our move.
             px, py = self.dg.compute_popup_position(
-                "southeast", 460, 104, adjusted, gap=8, border=3,
+                "southeast", 460, 104, adjusted, gap=8, border=0,
             )
             client["at"] = [
                 int(round(px - (630 - 460) / 2.0)),
@@ -1315,13 +1320,14 @@ hl = {{
       wx = wx - (d.x - ww) / 2
       wy = wy - (d.y - wh) / 2
       ww, wh = d.x, d.y
-    else
+    elseif d.kind == "move" then
       wx, wy = d.x, d.y
     end
   end,
   dsp = {{ window = {{
     resize = function(t) t.kind = "resize"; return t end,
     move = function(t) t.kind = "move"; return t end,
+    tag = function(t) t.kind = "tag"; return t end,
   }} }}
 }}
 m = {{
@@ -1341,7 +1347,7 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
         proc = subprocess.run([lua_bin, "-"], input=harness, capture_output=True, text=True, check=True)
         return tuple(int(v) for v in proc.stdout.strip().split())
 
-    def _assert_in_work_area_and_anchored(self, anchor, comp, mon, border=3, gap=8):
+    def _assert_in_work_area_and_anchored(self, anchor, comp, mon, border=0, gap=8):
         _, (wx, wy, ww, wh) = self.dg.monitor_logical_rect(mon)
         x, y, w, h = comp["x"], comp["y"], comp["w"], comp["h"]
         self.assertGreaterEqual(x, wx + border, f"{anchor}: left {x} < {wx + border}")
@@ -1611,6 +1617,12 @@ print(math.floor(wx), math.floor(wy), math.floor(ww), math.floor(wh))
             win._map_after_content_timeout()
             self.assertEqual(win.get_opacity(), 0.0)
             win._placer._reveal_window(force=True)
+            # Reveal may start the 140 ms opacity fade at 0 when animations are enabled.
+            end = GLib.get_monotonic_time() + 220000
+            while GLib.get_monotonic_time() < end:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                GLib.usleep(1000)
             self.assertEqual(win.get_opacity(), 1.0)
             win.destroy()
 
@@ -1711,7 +1723,7 @@ class FirstVisibleFrameTests(unittest.TestCase):
         self.assertIsNotNone(first, "popup never became visible: %r" % (log,))
         x, y, w, h = first["rect"]
         _, (wx, wy, ww, wh) = self.dg.monitor_logical_rect(mon)
-        border = 3
+        border = 0
         self.assertGreaterEqual(x, wx + border - 1, first)
         self.assertGreaterEqual(y, wy + border - 1, first)
         self.assertLessEqual(x + w, wx + ww - border + 1, first)
@@ -1921,14 +1933,14 @@ class FirstVisibleFrameTests(unittest.TestCase):
 
     def test_calendar_single_launch_first_map_equals_final_and_rejects_y46(self):
         mon_4k = self._monitor([0, 44, 0, 44])
-        # A 5 px shifted y=46 frame must never be revealed; only final y=51 reveals.
+        # A shifted y=43 frame must never be revealed; only final y=48 (border=0) reveals.
         hidden = self._simulate(
             "calendar", "org.demiarch.panel.calendar", mon_4k,
-            [([1126, 46], [308, 414])], (308, 414), content_ready=True, app_id="calendar",
+            [([1123, 43], [314, 420])], (314, 420), content_ready=True, app_id="calendar",
         )
-        self._assert_first_visible_final(hidden, mon_4k, "calendar", (308, 414))
+        self._assert_first_visible_final(hidden, mon_4k, "calendar", (314, 420))
         first = self._first_visible(hidden)
-        self.assertEqual(first["rect"], [1126, 51, 308, 414])
+        self.assertEqual(first["rect"], [1123, 48, 314, 420])
 
         mon_1080 = {
             "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
@@ -1936,10 +1948,10 @@ class FirstVisibleFrameTests(unittest.TestCase):
         }
         log_1080 = self._simulate(
             "calendar", "org.demiarch.panel.calendar", mon_1080,
-            [([806, 51], [308, 414])], (308, 414), content_ready=True, app_id="calendar",
+            [([803, 48], [314, 420])], (314, 420), content_ready=True, app_id="calendar",
         )
-        self._assert_first_visible_final(log_1080, mon_1080, "calendar", (308, 414))
-        self.assertEqual(self._first_visible(log_1080)["rect"], [806, 51, 308, 414])
+        self._assert_first_visible_final(log_1080, mon_1080, "calendar", (314, 420))
+        self.assertEqual(self._first_visible(log_1080)["rect"], [803, 48, 314, 420])
 
     def test_calendar_cancel_after_map_before_reveal_hides_and_exits_promptly(self):
         import signal, subprocess, tempfile, time

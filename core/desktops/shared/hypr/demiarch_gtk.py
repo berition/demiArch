@@ -213,10 +213,10 @@ window.demiarch-panel, .demiarch-panel {{
 }}
 .demiarch-panel switch:checked {{ background-color: {primary}; }}
 .demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
-/* Floating corner popups (#536): Hyprland draws the border, rounding and shadow. */
+/* Floating corner popups (#536, #697): GTK draws the border and rounding so border and
+   content fade together; Hyprland rules set border_size = 0, no_shadow, no_blur. */
 .demiarch-panel-frame {{
   background-color: {surface};
-  border-width: 0;
 }}
 .demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
 .demiarch-panel scale trough {{
@@ -235,7 +235,7 @@ window.demiarch-panel, .demiarch-panel {{
   border-radius: 7px;
   padding: 6px 10px;
 }}
-window.demiarch-calendar-overlay {{
+window.demiarch-calendar-overlay, window.demiarch-calendar-window {{
   background-color: transparent;
 }}
 .demiarch-calendar {{
@@ -487,16 +487,56 @@ def palette(path=None):
     return colors
 
 
+def popup_border_css(settings=None, primary="@primary"):
+    """CSS rules drawing the Hyprland-matched border inside floating corner popups and Calendar (#697)."""
+    s = settings or tooltip_border_settings()
+    color = s.get("color") or primary
+    width = max(0.0, float(s.get("border_size", TOOLTIP_BORDER_SIZE_DEFAULT)))
+    radius = max(0.0, float(s.get("rounding", TOOLTIP_ROUNDING_DEFAULT)))
+    inner_radius = max(0.0, radius - width)
+    w_px = _css_px(width)
+    r_px = _css_px(radius)
+    ir_px = _css_px(inner_radius)
+    return (
+        "\nwindow.demiarch-panel {\n"
+        "  background-color: transparent;\n"
+        "}\n"
+        ".demiarch-panel-frame, .demiarch-calendar {\n"
+        "  border: " + w_px + "px solid " + color + ";\n"
+        "  border-radius: " + r_px + "px;\n"
+        "}\n"
+        ".demiarch-panel headerbar {\n"
+        "  border-top-left-radius: " + ir_px + "px;\n"
+        "  border-top-right-radius: " + ir_px + "px;\n"
+        "}\n"
+    )
+
+
+def _enable_rgba_visual(window):
+    """Enable an RGBA visual so rounded GTK popup corners are transparent outside border-radius."""
+    try:
+        screen = window.get_screen() or Gdk.Screen.get_default()
+        if screen is not None:
+            visual = screen.get_rgba_visual()
+            if visual is not None and screen.is_composited():
+                window.set_visual(visual)
+        window.set_app_paintable(True)
+    except Exception:
+        pass
+
+
 def stylesheet(colors=None, path=None):
     colors = colors or palette(path)
-    # Tooltips follow the chosen border settings (#493).
+    # Tooltips and floating bar popups follow the chosen border settings (#493, #697).
+    border_settings = tooltip_border_settings()
     tooltips = (
         "\ntooltip {\n"
         "  background-color: " + colors["container"] + ";\n"
         "  color: " + colors["text"] + ";\n"
         "}\n"
-        + tooltip_border_css(primary=colors["primary"])
+        + tooltip_border_css(settings=border_settings, primary=colors["primary"])
         + "\ntooltip label {\n  color: " + colors["text"] + ";\n}\n"
+        + popup_border_css(settings=border_settings, primary=colors["primary"])
     )
     return CSS.format(**colors) + tooltips
 
@@ -997,6 +1037,16 @@ def record_panel_focus_close(app_id, now_ms=None):
         return path
     except OSError:
         return None
+
+
+def is_panel_owner(app_id):
+    path = panel_pidfile()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            line = fh.read().strip()
+    except OSError:
+        return False
+    return line == f"{app_id} {os.getpid()}"
 
 
 def write_panel_pid(app_id):
@@ -1580,6 +1630,315 @@ end)
     return ok
 
 
+
+POPUP_OPEN_ANIM_MS = 140
+POPUP_CLOSE_ANIM_MS = 90
+_popup_anim_enabled_cache = None
+
+
+def _popup_anim_setting_enabled():
+    """popup_anim in bar.json, default on."""
+    try:
+        cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+        with open(os.path.join(cfg_home, "demiarch", "bar.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(cfg, dict) or "popup_anim" not in cfg:
+        return True
+    value = cfg.get("popup_anim")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "off", "no", "0")
+    return bool(value)
+
+
+def _hyprland_animations_enabled():
+    """Read animations:enabled once. Any failure means animations are off."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    try:
+        opt = hyprctl_json(["getoption", "animations:enabled"], timeout=0.3)
+    except Exception:
+        return False
+    if not isinstance(opt, dict):
+        return False
+    for key in ("int", "float"):
+        if key in opt:
+            try:
+                return float(opt[key]) != 0.0
+            except (TypeError, ValueError):
+                return False
+    if "bool" in opt:
+        return bool(opt["bool"])
+    return False
+
+
+_popup_anim_lock = threading.RLock()
+_popup_anim_prefetch = None
+
+
+def popup_animation_enabled():
+    """True when popup open/close fades should run. Cached after the first call.
+
+    Never blocks reveal on an in-flight background hyprctl read: if bar.json disables
+    popup_anim, returns False synchronously; if bar.json enables it and the background
+    Hyprland animations:enabled probe is still running, defaults to fading synchronously.
+    """
+    global _popup_anim_enabled_cache
+    if _popup_anim_enabled_cache is not None:
+        return _popup_anim_enabled_cache
+    if not _popup_anim_setting_enabled():
+        _popup_anim_enabled_cache = False
+        return False
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        _popup_anim_enabled_cache = False
+        return False
+    prefetch = _popup_anim_prefetch
+    if prefetch is not None and prefetch.is_alive() and prefetch is not threading.current_thread():
+        return True
+    with _popup_anim_lock:
+        if _popup_anim_enabled_cache is None:
+            try:
+                _popup_anim_enabled_cache = bool(
+                    _popup_anim_setting_enabled() and _hyprland_animations_enabled()
+                )
+            except Exception:
+                _popup_anim_enabled_cache = False
+        return _popup_anim_enabled_cache
+
+
+def prefetch_popup_animation():
+    """Start the single startup read of the popup animation settings."""
+    global _popup_anim_prefetch
+    if _popup_anim_enabled_cache is not None:
+        return
+    if _popup_anim_prefetch is not None and _popup_anim_prefetch.is_alive():
+        return
+    try:
+        _popup_anim_prefetch = threading.Thread(
+            target=popup_animation_enabled, name="demiarch-popup-anim", daemon=True)
+        _popup_anim_prefetch.start()
+    except RuntimeError:
+        _popup_anim_prefetch = None
+
+
+def _ease_out_cubic(t):
+    t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else float(t)
+    return 1.0 - (1.0 - t) ** 3
+
+
+class PopupOpacityAnimation:
+    """Fade one or more GTK widgets by opacity only.
+
+    Window position and size are never changed. Extra widgets or windows, such as a
+    later backdrop, can be added with add_target() and follow the same opacity curve.
+    """
+
+    def __init__(self, targets=None, clock=None):
+        self.targets = []
+        self._clock = clock or time.monotonic
+        self._source = None
+        self._start_value = 0.0
+        self._end_value = 1.0
+        self._duration = 0.14
+        self._started_at = 0.0
+        self._on_done = None
+        self.running = False
+        self.value = 0.0
+        if targets:
+            for target in targets:
+                self.add_target(target)
+
+    def add_target(self, widget):
+        if widget is not None and widget not in self.targets:
+            self.targets.append(widget)
+
+    def _apply(self, value):
+        self.value = float(value)
+        for widget in list(self.targets):
+            try:
+                widget.set_opacity(self.value)
+            except Exception:
+                pass
+
+    def start(self, start, end, duration_ms, on_done=None):
+        self.stop(apply_end=False)
+        self._start_value = float(start)
+        self._end_value = float(end)
+        self._duration = max(0.001, float(duration_ms) / 1000.0)
+        self._on_done = on_done
+        self._started_at = self._clock()
+        self.running = True
+        self._apply(self._start_value)
+        self._source = GLib.timeout_add(16, self._tick)
+        return self
+
+    def stop(self, apply_end=False):
+        if self._source is not None:
+            try:
+                GLib.source_remove(self._source)
+            except Exception:
+                pass
+            self._source = None
+        self.running = False
+        if apply_end:
+            self._apply(self._end_value)
+
+    def _tick(self):
+        if not self.running:
+            self._source = None
+            return False
+        elapsed = self._clock() - self._started_at
+        t = elapsed / self._duration
+        if t >= 1.0:
+            self._apply(self._end_value)
+            self.running = False
+            self._source = None
+            done = self._on_done
+            self._on_done = None
+            if done is not None:
+                done()
+            return False
+        eased = _ease_out_cubic(t)
+        self._apply(self._start_value + (self._end_value - self._start_value) * eased)
+        return True
+
+
+def start_popup_open_animation(window, start_opacity=0.0):
+    """Fade a revealed popup (content and GTK CSS border together) from 0 to 1. No geometry change."""
+    if window is None:
+        return None
+    if not popup_animation_enabled():
+        try:
+            window.set_opacity(1.0)
+        except Exception:
+            pass
+        return None
+    anim = PopupOpacityAnimation([window])
+    window._popup_opacity_anim = anim
+    anim.start(float(start_opacity), 1.0, POPUP_OPEN_ANIM_MS)
+    return anim
+
+
+def popup_close_should_fade(window, placer):
+    if window is None:
+        return False
+    if placer is not None and (not placer._active or placer._hidden_for_placement):
+        return False
+    if not popup_animation_enabled():
+        return False
+    try:
+        if not window.get_mapped():
+            return False
+        if float(window.get_opacity()) <= 0.01:
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def start_popup_close_animation(window, on_done):
+    anim = getattr(window, "_popup_opacity_anim", None)
+    if anim is not None:
+        anim.stop(apply_end=False)
+    try:
+        current = float(window.get_opacity())
+    except Exception:
+        current = 1.0
+    anim = PopupOpacityAnimation([window])
+    window._popup_opacity_anim = anim
+    anim.start(current, 0.0, POPUP_CLOSE_ANIM_MS, on_done=on_done)
+    return anim
+
+
+
+POPUP_SIGNAL_EXIT_FALLBACK_SEC = 0.25
+POPUP_SHUTDOWN_DEFERRED = object()
+_popup_signal_fallback_timer = None
+
+
+def arm_popup_signal_fallback(signum=15):
+    """Force the process to exit if a fade after a termination signal never completes."""
+    global _popup_signal_fallback_timer
+    if _popup_signal_fallback_timer is not None:
+        return _popup_signal_fallback_timer
+
+    def _exit():
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(128 + int(signum))
+
+    timer = threading.Timer(POPUP_SIGNAL_EXIT_FALLBACK_SEC, _exit)
+    timer.daemon = True
+    timer.name = "demiarch-popup-exit"
+    _popup_signal_fallback_timer = timer
+    timer.start()
+    return timer
+
+
+def popup_signal_fade(window, placer=None):
+    """Defer a termination signal only for a revealed popup in a running main loop."""
+    try:
+        if window is None or Gtk.main_level() <= 0:
+            return False
+        if placer is None:
+            placer = getattr(window, "_placer", None)
+        if getattr(window, "_popup_fading_out", False):
+            return True
+        return popup_close_should_fade(window, placer)
+    except Exception:
+        return False
+
+
+def handle_corner_popup_signal(window, signum):
+    """Fade a revealed corner popup out; otherwise destroy it synchronously and exit."""
+    placer = getattr(window, "_placer", None)
+    if popup_signal_fade(window, placer):
+        arm_popup_signal_fallback(signum)
+        try:
+            if not getattr(window, "_close_fading", False):
+                # Gtk.Window.close() queues the request; start the fade synchronously.
+                window._on_delete_event()
+            if getattr(window, "_close_fading", False):
+                return
+        except Exception:
+            pass
+    anim = getattr(window, "_popup_opacity_anim", None)
+    if anim is not None:
+        try:
+            anim.stop()
+        except Exception:
+            pass
+    if placer is not None:
+        try:
+            placer.stop()
+        except Exception:
+            pass
+    for action in (window.hide, window.destroy, Gdk.flush):
+        try:
+            action()
+        except Exception:
+            pass
+    raise SystemExit(128 + int(signum))
+
+
+def install_popup_sigterm_fade(window):
+    """Handle the bar toggle's SIGTERM for a floating corner popup."""
+    import signal as _signal
+
+    def _handler(signum, _frame):
+        handle_corner_popup_signal(window, signum)
+
+    try:
+        _signal.signal(_signal.SIGTERM, _handler)
+    except (OSError, ValueError):
+        pass
+
+
 class FloatingPopupPlacer:
     """Keep a floating popup anchored on the cursor's monitor without blocking GTK (#536).
 
@@ -1625,6 +1984,8 @@ class FloatingPopupPlacer:
         self._fit_pending = False
         self._resize_source = None
         self._first_idle_source = None
+        self._initial_poll_source = None
+        self._initial_poll_attempts = 0
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
@@ -1637,9 +1998,10 @@ class FloatingPopupPlacer:
             hyprland=self._hyprland_available(),
         )
         # Register before the window is shown so the compositor places it on open.
+        # Hyprland rules set border_size = 0, no_shadow, no_blur, so GTK opacity 0.0
+        # hides both content and border completely until reveal.
         self._register_compositor_placement()
         if window is not None and self._hyprland_available():
-            # Hide before map, including when the compositor open handler is registered.
             self._hidden_for_placement = True
             self._reveal_deadline = time.monotonic()
             try:
@@ -1651,6 +2013,8 @@ class FloatingPopupPlacer:
         if window is not None:
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
+            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                prefetch_popup_animation()
 
     def _hyprland_available(self):
         if self._hypr_query is not hyprctl_json:
@@ -1672,13 +2036,10 @@ class FloatingPopupPlacer:
         threading.Thread(target=_grab, daemon=True).start()
 
     def _get_border_size(self):
-        if self._border_size is not None:
-            return self._border_size
-        opt = self._hypr_query(["getoption", "general:border_size"])
-        if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
-            self._border_size = max(0, int(opt["int"]))
-        else:
-            self._border_size = PANEL_DEFAULT_BORDER
+        # Corner popups and Calendar set border_size = 0 in rules.lua and draw their
+        # border in GTK CSS (#697), so Hyprland's compositor border around them is 0.
+        if self._border_size is None:
+            self._border_size = 0
         return self._border_size
 
 
@@ -1781,9 +2142,13 @@ class FloatingPopupPlacer:
             return False
         self._hidden_for_placement = False
         try:
-            self.window.set_opacity(1.0)
+            # Fade content and GTK CSS border together after placement is confirmed.
+            start_popup_open_animation(self.window)
         except Exception:
-            pass
+            try:
+                self.window.set_opacity(1.0)
+            except Exception:
+                pass
         self._set_input_passthrough(False)
         # Show the dim backdrop only once the popup itself is revealed (#691).
         callbacks = list(getattr(self, "_reveal_callbacks", []))
@@ -1877,7 +2242,7 @@ class FloatingPopupPlacer:
         self._active = False
         self._reveal_callbacks = []
         self._reveal_window()
-        for attr in ("_resize_source",):
+        for attr in ("_resize_source", "_initial_poll_source"):
             src = getattr(self, attr, None)
             if src is not None:
                 try:
@@ -1932,25 +2297,28 @@ class FloatingPopupPlacer:
                             fit_pending=self._fit_pending)
             return False
         client = None
-        attempts = 1
-        used_attempt = 0
-        for attempt in range(attempts):
-            used_attempt = attempt + 1
-            if not self._active or self._idle_after_drag():
-                return False
-            clients = self._hypr_query(["clients"])
-            cand = find_popup_client(clients, self.wm_class, pid=self._pid)
-            if cand is not None:
-                csize = cand.get("size") or [0, 0]
-                cw = int(round(float(csize[0])))
-                ch = int(round(float(csize[1])))
-                if (cw > 1 and ch > 1) or self._last_alloc or attempt + 1 >= attempts:
-                    client = cand
-                    break
+        used_attempt = 1
+        if not self._active or self._idle_after_drag():
+            return False
+        clients = self._hypr_query(["clients"])
+        cand = find_popup_client(clients, self.wm_class, pid=self._pid)
+        if cand is not None:
+            client = cand
         if client is None:
             popup_debug_log("placer", "skip", reason="client_not_found",
                             wm_class=self.wm_class, pid=self._pid,
                             poll=poll, attempts=used_attempt, trigger=self._last_trigger)
+            if (poll and self._active and self._hidden_for_placement
+                    and self._hypr_query is hyprctl_json
+                    and self._initial_poll_attempts < 12):
+                self._initial_poll_attempts += 1
+                def _retry_initial():
+                    self._initial_poll_source = None
+                    if self._active and self._hidden_for_placement:
+                        self.schedule(initial=True)
+                    return False
+                if self._initial_poll_source is None:
+                    self._initial_poll_source = GLib.timeout_add(15, _retry_initial)
             return False
 
         monitors = self._hypr_query(["monitors"])
@@ -2253,8 +2621,10 @@ class CornerPanelWindow(Gtk.Window):
         self.window_class = panel_window_class(self.anchor)
         # Before the window is realized, so Hyprland sees this class when it maps.
         set_window_class(self.window_class)
-        self.set_default_size(width, height)
-        self._panel_width = width
+        border_px = int(round(tooltip_border_settings().get("border_size", PANEL_DEFAULT_BORDER)))
+        outer_w = width + 2 * max(0, border_px)
+        self.set_default_size(outer_w, height)
+        self._panel_width = outer_w
         self._fit_pending = False
         self._fitting = False
         self._fitted_height = None
@@ -2266,6 +2636,8 @@ class CornerPanelWindow(Gtk.Window):
         # (#247).
         self.set_size_request(width, -1)
         self.set_decorated(False)
+        self.set_decorated(False)
+        _enable_rgba_visual(self)
         style(self, "demiarch-panel", "demiarch-settings")
         self._placed = False
         self._placement_guard_until = 0.0
@@ -2293,11 +2665,18 @@ class CornerPanelWindow(Gtk.Window):
         root.pack_start(self.status_box, False, False, 0)
 
         self.connect("destroy", self._on_destroy)
+        self.connect("delete-event", self._on_delete_event)
+        install_popup_sigterm_fade(self)
+        self._close_fading = False
         self.connect("key-press-event", self.on_key_press)
         install_window_scroll_guards(self)
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
-        write_panel_pid(app_id)
+        self._cancelled = False
+        if os.environ.get("DEMIARCH_BAR_PANEL_CLAIMED") == "1" and not is_panel_owner(app_id):
+            self._cancelled = True
+        else:
+            write_panel_pid(app_id)
         popup_debug_log(
             "panel", "init",
             path="floating", app_id=app_id, anchor=self.anchor,
@@ -2320,7 +2699,20 @@ class CornerPanelWindow(Gtk.Window):
         # Notifications in the same corner move clear of this panel while it is open (#384).
         track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
 
+    def _still_owns_panel(self):
+        if getattr(self, "_cancelled", False):
+            return False
+        if os.environ.get("DEMIARCH_BAR_PANEL_CLAIMED") == "1":
+            if not is_panel_owner(self.app_id):
+                self._cancelled = True
+                return False
+        return True
+
     def mark_content_ready(self):
+        if not self._still_owns_panel():
+            self._defer_map = False
+            self._map_deferred = False
+            return
         placer = getattr(self, '_placer', None)
         if placer is not None:
             placer.mark_content_ready()
@@ -2382,11 +2774,12 @@ class CornerPanelWindow(Gtk.Window):
         if width <= 0:
             width = 1280
         if height <= 0:
-            self._available_width = max(1, int(width) - 2 * PANEL_CORNER_GAP - 2 * PANEL_DEFAULT_BORDER)
+            self._available_width = max(1, int(width) - 2 * PANEL_CORNER_GAP)
             return 640
         reserved_top = reserved_bottom = 0
         bar_h, show_top, show_bottom, auto_hide = bar_settings()
-        border = PANEL_DEFAULT_BORDER
+        # Corner popups use border_size = 0 in Hyprland and draw their border inside GTK CSS.
+        border = 0
         if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
             monitors = hyprctl_json(["monitors"])
             cursor = hyprctl_json(["cursorpos"])
@@ -2403,9 +2796,6 @@ class CornerPanelWindow(Gtk.Window):
                 if len(reserved) >= 4:
                     reserved_top = int(round(float(reserved[1] or 0)))
                     reserved_bottom = int(round(float(reserved[3] or 0)))
-            opt = hyprctl_json(["getoption", "general:border_size"])
-            if isinstance(opt, dict) and isinstance(opt.get("int"), (int, float)):
-                border = max(0, int(opt["int"]))
         if auto_hide or (reserved_top == 0 and reserved_bottom == 0):
             if show_top and reserved_top == 0:
                 height -= bar_h
@@ -2631,6 +3021,8 @@ class CornerPanelWindow(Gtk.Window):
         return False
 
     def show_all(self):
+        if not self._still_owns_panel():
+            return
         if getattr(self, '_defer_map', False) and not self.get_mapped():
             placer = getattr(self, '_placer', None)
             if placer is None or not placer._content_ready:
@@ -2748,7 +3140,30 @@ class CornerPanelWindow(Gtk.Window):
             y = geom.y + (geom.height - height) // 2
         self.move(x, y)
 
+    def _on_delete_event(self, *_):
+        """Fade out briefly, then destroy. Skip the fade if the popup was never revealed."""
+        if getattr(self, "_close_fading", False):
+            return True
+        if not popup_close_should_fade(self, getattr(self, "_placer", None)):
+            return False
+        self._close_fading = True
+        self._popup_fading_out = True
+
+        def _finish():
+            self._close_fading = False
+            self._popup_fading_out = False
+            try:
+                self.destroy()
+            except Exception:
+                pass
+
+        start_popup_close_animation(self, _finish)
+        return True
+
     def _on_destroy(self, *_):
+        anim = getattr(self, "_popup_opacity_anim", None)
+        if anim is not None:
+            anim.stop()
         if getattr(self, "_placer", None) is not None:
             self._placer.stop()
         if self._backdrop is not None:
@@ -3463,9 +3878,10 @@ def install_shutdown_signals(
     def _graceful():
         started.set()
         try:
+            deferred = False
             if on_shutdown is not None:
-                on_shutdown()
-            if quit_loop and Gtk.main_level() > 0:
+                deferred = on_shutdown() is POPUP_SHUTDOWN_DEFERRED
+            if quit_loop and not deferred and Gtk.main_level() > 0:
                 Gtk.main_quit()
         except Exception:
             pass

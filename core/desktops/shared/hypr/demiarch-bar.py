@@ -281,6 +281,7 @@ DEFAULT_CONFIG = {
     "chrome_dnd": True,
     "follow_dragged_window": "never",
     "auto_hide": False,
+    "popup_anim": True,
     "popup_dim": True,
     "popup_dim_opacity": 0.20,
     "modules": {
@@ -565,6 +566,7 @@ def validate_config(cfg):
     )
     merged["spatial_taskbar_order"] = bool(merged.get("spatial_taskbar_order", True))
     merged["chrome_dnd"] = bool(merged.get("chrome_dnd", True))
+    merged["popup_anim"] = bool(merged.get("popup_anim", True))
     merged["follow_dragged_window"] = normalize_follow_dragged_window(
         merged.get("follow_dragged_window"), default=FOLLOW_DRAGGED_WINDOW_DEFAULT
     )

@@ -56,6 +56,8 @@ standalone=(
   test-tooltip-borders-493
   test-displays-popup-426
   test-corner-popups-floating-536
+  test-bar-panel-atomic-claim
+  test-popup-open-animation
   test-popup-backdrop-dim
   test-close-issues-on-staging
   test-auto-hdr-602
@@ -85,6 +87,7 @@ standalone=(
   test-magic-lamp-279
   test-magic-lamp-514
   test-magic-lamp-558
+  test-magic-lamp-occlusion-701
   test-native-gtk-menus
   test-numlock-589
   test-panel-sort-603
