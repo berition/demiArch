@@ -91,9 +91,6 @@ list_apps() {
     [[ $_de_hidden == true ]] && continue
     [[ -n $_de_action ]] || continue
     base=${file##*/}
-    if [[ $base == demiarch-assistant.desktop && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/local-assistant ]]; then
-      continue
-    fi
     id=${base#demiarch-}
     id=${id%.desktop}
     order=$_de_order
@@ -111,10 +108,6 @@ launch_app() {
   [[ $id =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "settings.sh: not a settings app id: $id" >&2; return 1; }
   file=$(registry_file "$id")
   [[ -f $file ]] || { echo "settings.sh: there is no settings app called $id" >&2; notify "There is no settings app called $id" critical; return 1; }
-  if [[ $id == assistant && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/local-assistant ]]; then
-    echo "settings.sh: the local AI assistant is turned off" >&2
-    return 1
-  fi
   parse_desktop_entry "$file"
   action=$_de_action
   case $action in

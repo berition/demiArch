@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------
 #   demiarch assistant        open the local AI assistant chat
 #
-# The chat opens only while the assistant is turned on.
+# If the assistant is off, a notification offers to open Apps and turn it on.
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
@@ -21,19 +21,13 @@ if [[ $# -gt 0 ]]; then
   exit 2
 fi
 
-flag=${XDG_CONFIG_HOME:-$HOME/.config}/demiarch/local-assistant
-if [[ ! -f $flag ]]; then
-  echo "demiarch assistant: the local AI assistant is turned off" >&2
-  exit 1
-fi
-
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-script=$here/../desktops/shared/hypr/assistant.py
+script=$here/../desktops/shared/hypr/assistant-launch.sh
 if [[ ! -f $script ]]; then
-  script=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/assistant.py
+  script=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/assistant-launch.sh
 fi
 if [[ ! -f $script ]]; then
   echo "demiarch assistant: the assistant window is not installed" >&2
   exit 1
 fi
-exec python3 -B "$script" "$@"
+exec bash "$script"

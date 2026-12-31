@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Local assistant launcher, Settings Hub, CLI and python-mcp opt-in (#610, part 3)."""
 import getpass
+import json
 import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 os.environ["DEMIARCH_NO_GTK"] = "1"
@@ -61,9 +64,23 @@ for arg in "$@"; do
       exit 0
       ;;
   esac
+  case "$arg" in
+    */desktops/shared/hypr/apps-settings.py)
+      printf '%s\n' "$@" >> "$STUB/apps-opened"
+      exit 0
+      ;;
+  esac
 done
 exec "$REAL_PYTHON" "$@"
 '''
+
+
+NOTIFY = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["STUB"] + "/notifications", "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+print(os.environ.get("NOTIFY_ANSWER", "turn-on"))
+"""
 
 
 class EntryTests(unittest.TestCase):
@@ -84,6 +101,7 @@ class EntryTests(unittest.TestCase):
             "hyprctl": "#!/usr/bin/env bash\nexit 0\n",
             "pkill": "#!/usr/bin/env bash\nexit 1\n",
             "python3": PYTHON,
+            "notify-send": NOTIFY,
         }
         for name, content in stubs.items():
             path = self.bin / name
@@ -145,50 +163,146 @@ source "$DEMIARCH_ROOT/lib/assistant.sh"
         out = self.run_cmd("bash", HYPR / "settings.sh", "list").stdout
         return [line.split("\t")[0] for line in out.splitlines()]
 
-    def test_entries_follow_enable_disable_and_uninstall(self):
-        self.library("desktop_link_settings_apps")
-        self.assertFalse(self.entry.is_symlink())
-        self.assertEqual(self.launcher_entries(), [])
-        self.assertNotIn("assistant", self.hub())
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            time.sleep(0.02)
+        self.fail("Timed out waiting for the assistant notification")
 
-        self.apps("on")
-        self.assertTrue(self.flag.is_file())
+    def routes(self):
+        lua = shutil.which("lua") or shutil.which("lua5.4")
+        self.assertIsNotNone(lua, "lua is required")
+        cfg = self.home / ".config/hypr"
+        cfg.mkdir(exist_ok=True)
+        binds = cfg / "binds.lua"
+        if not binds.is_symlink():
+            binds.symlink_to(HYPR / "binds.lua")
+            for ident in ("settings.sh", "menu-helper.sh"):
+                (cfg / ident).symlink_to(HYPR / ident)
+        script = r"""
+local bound = {}
+local function node()
+ return setmetatable({}, {
+   __index=function(_, k) if k == "exec_cmd" then return function(c) return c end end return node() end,
+   __call=function() return "" end})
+end
+hl = {dsp=node(), config=function() end}
+function hl.bind(key, action, opts) bound[#bound+1] = {key, action} end
+dofile(arg[1])
+for _, b in ipairs(bound) do
+ if b[1] == "SUPER + SHIFT + SPACE" then print(b[2]) end
+end
+"""
+        result = subprocess.run([lua, "-", str(binds)], input=script, env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bound = result.stdout.splitlines()
+        self.assertEqual(len(bound), 1)
+        apps = launcher.discover_apps([str(self.apps_dir)], env=self.env,
+                                      which_fn=lambda _: str(self.bin / "demiarch"))
+        entries = [a for a in apps if a.desktop_id == "demiarch-local-assistant.desktop"]
+        self.assertEqual(len(entries), 1)
+        return {
+            "keybind": ["/bin/sh", "-c", bound[0]],
+            "launcher": launcher.expand_exec_command(entries[0]),
+            "cli": [str(CORE / "bin/demiarch"), "assistant"],
+            "hub": ["bash", str(HYPR / "settings.sh"), "launch", "assistant"],
+        }
+
+    def assert_entries_present(self):
         self.assertEqual(os.readlink(self.entry),
                          str(CORE / "packages/local-assistant/demiarch-local-assistant.desktop"))
         self.assertEqual(self.launcher_entries(), ["demiarch-local-assistant.desktop"])
-        self.assertIn("Exec=demiarch assistant", self.entry.read_text())
         self.assertIn("assistant", self.hub())
 
-        self.apps("off")
-        self.assertFalse(self.entry.is_symlink())
+    def test_entries_remain_across_enable_disable_and_uninstall(self):
+        dry = self.library("DEMIARCH_DRY_RUN=1 desktop_link_settings_apps")
+        self.assertFalse(self.entry.is_symlink(), dry.stdout)
+        self.library("desktop_link_settings_apps")
         self.assertFalse(self.flag.exists())
-        self.assertEqual(self.launcher_entries(), [])
-        self.assertNotIn("assistant", self.hub())
-        refused = self.run_cmd("bash", HYPR / "settings.sh", "launch", "assistant", ok=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertFalse((self.work / "launched").exists())
-
+        self.assert_entries_present()
         self.apps("on")
-        self.assertTrue(self.entry.is_symlink())
+        self.assertTrue(self.flag.is_file())
+        self.assert_entries_present()
+        self.apps("off")
+        self.assertFalse(self.flag.exists())
+        self.assert_entries_present()
+        self.apps("on")
         self.apps("uninstall", "--yes")
-        self.assertFalse(self.entry.is_symlink())
-        self.assertNotIn("assistant", self.hub())
+        self.assert_entries_present()
 
-    def test_cli_and_hub_open_the_same_window_only_when_enabled(self):
-        cli = ("bash", CORE / "bin/demiarch", "assistant")
-        disabled = self.run_cmd(*cli, ok=False)
-        self.assertNotEqual(disabled.returncode, 0)
-        self.assertIn("turned off", disabled.stderr)
+    def test_all_routes_open_chat_when_enabled(self):
+        self.library("desktop_link_settings_apps")
+        self.apps("on")
+        routes = self.routes()
+        for name, argv in routes.items():
+            with self.subTest(route=name):
+                (self.work / "launched").unlink(missing_ok=True)
+                self.run_cmd(*argv)
+                launched = (self.work / "launched").read_text().splitlines()
+                self.assertEqual([Path(p).resolve() for p in launched], [HYPR / "assistant.py"])
+        self.assertFalse((self.work / "notifications").exists())
+
+    def test_all_routes_offer_apps_when_disabled(self):
+        self.library("desktop_link_settings_apps")
+        for name, argv in self.routes().items():
+            with self.subTest(route=name):
+                for filename in ("notifications", "apps-opened"):
+                    (self.work / filename).unlink(missing_ok=True)
+                self.run_cmd(*argv, extra={"NOTIFY_ANSWER": "turn-on"})
+                self.wait_for(lambda: (self.work / "apps-opened").exists()
+                              and (self.work / "apps-opened").stat().st_size > 0)
+                notices = [json.loads(line) for line in
+                           (self.work / "notifications").read_text().splitlines()]
+                self.assertEqual(len(notices), 1)
+                self.assertIn("turn-on=Turn on", notices[0])
+                self.assertIn("--wait", notices[0])
+                self.assertIn("Local assistant is off", notices[0])
+                opened = (self.work / "apps-opened").read_text().splitlines()
+                self.assertEqual(Path(opened[0]).resolve(), HYPR / "apps-settings.py")
+                self.assertEqual(opened[1:], ["--focus", "assistant"])
+                self.assertFalse((self.work / "launched").exists())
+                self.assertFalse(self.flag.exists())
+
+    def test_dismissed_notification_opens_nothing(self):
+        self.run_cmd("bash", HYPR / "assistant-launch.sh", "--notify-off",
+                     extra={"NOTIFY_ANSWER": ""})
+        self.assertTrue((self.work / "notifications").exists())
+        self.assertFalse((self.work / "apps-opened").exists())
         self.assertFalse((self.work / "launched").exists())
+
+    def test_cli_help_and_unknown_arguments(self):
+        cli = ("bash", CORE / "bin/demiarch", "assistant")
         self.assertIn("demiarch assistant", self.run_cmd(*cli, "--help").stdout)
         self.assertEqual(self.run_cmd(*cli, "unexpected", ok=False).returncode, 2)
         self.assertIn("demiarch assistant", self.run_cmd("bash", CORE / "bin/demiarch", "help").stdout)
 
-        self.apps("on")
-        self.run_cmd(*cli)
-        self.run_cmd("bash", HYPR / "settings.sh", "launch", "assistant")
-        launched = (self.work / "launched").read_text().splitlines()
-        self.assertEqual([Path(p).resolve() for p in launched], [HYPR / "assistant.py"] * 2)
+    def test_apps_deep_link_scrolls_to_assistant_card(self):
+        import types
+        spec2 = importlib.util.spec_from_file_location("demiarch_apps_deep_link", HYPR / "apps-settings.py")
+        module = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(module)
+        app = mock.Mock()
+        dg = mock.Mock()
+        gtk = mock.Mock()
+        gi = types.ModuleType("gi")
+        repository = types.ModuleType("gi.repository")
+        repository.GLib = mock.Mock()
+        repository.Gtk = gtk
+        gi.repository = repository
+        with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": repository, "demiarch_gtk": dg}), \
+             mock.patch.object(module, "AppsSettings", return_value=app), \
+             mock.patch.object(sys, "path", list(sys.path)):
+            self.assertEqual(module.main(["apps-settings.py", "--focus", "assistant"]), 0)
+            app.scroll_widget_into_view.assert_called_once_with(
+                app.assistant_entry, focus=app.assistant_switch)
+            app.reset_mock()
+            self.assertEqual(module.main(["apps-settings.py"]), 0)
+            app.scroll_widget_into_view.assert_not_called()
+        self.assertEqual(self.run_cmd(sys.executable, "-B", HYPR / "apps-settings.py",
+                                      "--focus", "unknown", ok=False).returncode, 2)
 
     def test_python_mcp_installed_once_when_missing(self):
         self.library("desktop_local_assistant_setup")
@@ -214,6 +328,7 @@ source "$DEMIARCH_ROOT/lib/assistant.sh"
         self.assertIn("python-mcp", (self.work / "installed").read_text().splitlines())
 
     def test_python_mcp_failure_does_not_fail_opt_in(self):
+        self.library("desktop_link_settings_apps")
         (self.work / "fail").touch()
         result = self.apps("on")
         self.assertIn("could not install python-mcp", result.stderr)
@@ -222,13 +337,10 @@ source "$DEMIARCH_ROOT/lib/assistant.sh"
         self.assertNotIn("python-mcp", self.record.read_text().splitlines())
         self.assertIn("assistant", self.hub())
 
-    def test_skip_packages_and_unrelated_desktop_entry(self):
+    def test_skip_packages(self):
         self.apps("on", extra={"DEMIARCH_SKIP_PACKAGES": "1"})
         self.assertEqual(self.installs(), [])
         self.apps("off")
-        self.entry.write_text("personal entry\n")
-        self.apps("off")
-        self.assertEqual(self.entry.read_text(), "personal entry\n")
 
 
 if __name__ == "__main__":

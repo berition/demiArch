@@ -76,6 +76,7 @@ assistant_launcher_entry() {
   printf '%s/.local/share/applications/demiarch-local-assistant.desktop' "$home"
 }
 
+# The launcher entry is always present; opening it checks whether the assistant is on.
 assistant_link_launcher() {
   local dest source
   dest=$(assistant_launcher_entry)
@@ -87,52 +88,27 @@ assistant_link_launcher() {
   managed_link "$source" "$dest"
 }
 
-assistant_unlink_launcher() {
-  local dest target
-  dest=$(assistant_launcher_entry)
-  [[ -L $dest ]] || return 0
-  target=$(readlink "$dest") || return 0
-  case $target in
-    */packages/local-assistant/demiarch-local-assistant.desktop) ;;
-    *) return 0 ;;
-  esac
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would remove the local AI assistant from the app launcher"
-    return 0
-  fi
-  rm -f -- "$dest"
-}
-
 # assistant_write_flag MODEL
 assistant_write_flag() {
   local model=$1 flag
   flag=$(assistant_flag_path)
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
     echo "would write $model to $flag"
-    assistant_link_launcher
     return 0
   fi
   ensure_user_dir "$(dirname "$flag")"
   printf '%s\n' "$model" | user_home_write "$flag"
-  assistant_link_launcher
 }
 
 assistant_remove_flag() {
   local flag
   flag=$(assistant_flag_path)
+  [[ -e $flag || -L $flag ]] || return 0
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    if [[ -e $flag || -L $flag ]]; then
-      echo "would remove $flag"
-    fi
-    assistant_unlink_launcher
+    echo "would remove $flag"
     return 0
   fi
-  local rc=0
-  assistant_unlink_launcher || rc=1
-  if [[ -e $flag || -L $flag ]]; then
-    rm -f -- "$flag" || rc=1
-  fi
-  return "$rc"
+  rm -f -- "$flag"
 }
 
 assistant_record_add() {
@@ -199,6 +175,7 @@ assistant_sync() {
   local profile
   profile=$(state_get DEMIARCH_PROFILE 2>/dev/null || true)
   [[ $profile == none ]] && return 0
+  assistant_link_launcher || warn "could not add the local AI assistant to the app launcher" || true
   if [[ $(assistant_wanted) == yes ]]; then
     module_install local-assistant || true
   else
