@@ -356,6 +356,7 @@ class SettingsShell:
             layout.build()
             self.layouts[page] = layout
             self._search_module.bind_panel(self, sys.modules[__name__], page)
+            self.dg.install_settings_row_styles(widget)
         self.stack.set_visible_child_name(page)
         self.current = page
         self.record_page(page)

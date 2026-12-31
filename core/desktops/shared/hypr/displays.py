@@ -2479,7 +2479,7 @@ def run_gui(host=None):
                 details.pack_start(canvas_card, False, False, 0)
             details.pack_start(insp_card, True, True, 0)
             self.auto_hdr = None
-            self.auto_hdr_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.auto_hdr_card = dg.SettingsCard(spacing=8)
             dg.style(self.auto_hdr_card, "demiarch-card")
             details.pack_start(self.auto_hdr_card, False, False, 0)
             hdr_title = dg.style(Gtk.Label(label="All displays", xalign=0), "displays-section-title")
