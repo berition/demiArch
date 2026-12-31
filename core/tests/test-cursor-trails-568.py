@@ -252,7 +252,7 @@ class CursorTrailsTest(unittest.TestCase):
         code, out, err = self.cli("status")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out,
-                         "enabled=no\nactive=no\nreason=disabled\npreset=builtin:ribbon\n"
+                         "enabled=no\nactive=no\ndaemon=stopped\nreason=disabled\npreset=builtin:ribbon\n"
                          "fps=0\nfps_limit=30\nlast_action=none\n")
         self.settings({"enabled": False, "preset": "user:gone"})
         result = ct.status(self.env)
@@ -267,7 +267,7 @@ class CursorTrailsTest(unittest.TestCase):
         self.settings({"enabled": True, "preset": "particles"})
         result = ct.status(self.env)
         self.assertFalse(result["active"])
-        self.assertEqual(result["reason"], "not-available")
+        self.assertEqual(result["reason"], "no-session")
         self.settings([1, 2])
         self.assertFalse(ct.status(self.env)["enabled"])
         self.assertTrue(ct.status(self.env)["warnings"])
@@ -291,7 +291,7 @@ class CursorTrailsTest(unittest.TestCase):
         code, out, _ = self.cli("validate", "missing", "--json")
         self.assertEqual(code, 1)
         self.assertIn("unknown preset", json.loads(out)["error"])
-        for command in ("on", "off", "set", "reset"):
+        for command in ("set", "config", "import", "edit", "remove", "unknown"):
             self.assertEqual(self.cli(command)[0], 2)
 
     def snapshot(self):
@@ -413,18 +413,18 @@ for command in commands:
 
     def test_ribbon_length_taper_and_expiration(self):
         preset = self.preset("ribbon")
-        state = ct.simulate(preset, [[0, 0], [40, 0], [80, 0], [200, 0]], 33)
+        state = ct.simulate(preset, [[0, 0], [40, 0], [80, 0], [500, 0]], 33)
         items = state["items"]
-        self.assertEqual([items[0]["x"], items[0]["y"]], [200, 0])
+        self.assertEqual([items[0]["x"], items[0]["y"]], [500, 0])
         length = sum(math.hypot(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(items, items[1:]))
-        self.assertAlmostEqual(length, 90)
-        self.assertAlmostEqual(items[0]["width"], 5)
+        self.assertAlmostEqual(length, 360)
+        self.assertAlmostEqual(items[0]["width"], 9)
         self.assertAlmostEqual(items[-1]["width"], 0)
-        faded = ct.step(state, preset, [200, 0], 100)
+        faded = ct.step(state, preset, [500, 0], 100)
         self.assertLess(faded["items"][0]["opacity"], items[0]["opacity"])
-        self.assertEqual(ct.step(faded, preset, None, 350)["items"], [])
+        self.assertEqual(ct.step(faded, preset, None, 330)["items"], [])
         for i in range(200):
-            state = ct.step(state, preset, [200 + i * 0.1, 0], 1)
+            state = ct.step(state, preset, [500 + i * 0.1, 0], 1)
         self.assertLessEqual(len(state["items"]), ct.MAX_RIBBON_POINTS)
 
     def test_tether_follows_with_bounded_length_and_fades(self):

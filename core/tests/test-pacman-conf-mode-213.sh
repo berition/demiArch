@@ -91,7 +91,7 @@ expect_mode "temporary snapshot pacman.conf" "$tmp/pacman.conf"
 expect_mode "temporary snapshot mirror list" "$tmp/demiarch-snapshot"
 
 # 4. The installer sets the Limine pacman hooks to 0644.
-if grep -q 'chmod 0644 "/mnt/etc/pacman.d/hooks/99-limine-' "$repo/install.sh"; then
+if grep -q 'chmod 0644 "/mnt/etc/pacman.d/hooks/99-limine-' "$repo/lib/install-system.sh"; then
   ok "installer: Limine hooks in /etc/pacman.d/hooks are set to 0644"
 else
   bad "installer: Limine hooks in /etc/pacman.d/hooks are not set to 0644"

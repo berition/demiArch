@@ -95,6 +95,11 @@ PANEL_SETTINGS = {
         ("theme-size", "Theme size", "Size of the cursor theme.", "demiarch:cursor:theme_size"),
         ("import-theme", "Import cursor theme", "Import a cursor theme archive or folder.", ""),
         ("packs", "demiarch-cursor packs", "Custom cursor packs.", "plugin:demiarch_cursor:pack"),
+        ("trails-enabled", "Use cursor trails", "Draw an optional ribbon, particles or tether behind the pointer.", ""),
+        ("trails-preset", "Cursor trail preset", "Choose a built-in or your own cursor trail.", ""),
+        ("trails-size", "Cursor trail size", "Width of the ribbon or size of particles and tether points.", ""),
+        ("trails-amount", "Cursor trail density or length", "Number of particles or length of the cursor trail.", ""),
+        ("trails-fade", "Cursor trail fade time", "How long the cursor trail lasts after the pointer stops.", ""),
     ),
     "sound": (
         ("mute", "Mute", "Mute the sound output.", ""),

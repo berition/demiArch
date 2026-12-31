@@ -61,6 +61,8 @@ standalone=(
   test-bar-panel-atomic-claim
   test-popup-open-animation
   test-popup-backdrop-dim
+  test-unified-panels
+  test-popup-borders-unified
   test-close-issues-on-staging
   test-auto-hdr-602
   test-demiarch-bar-startup
@@ -87,10 +89,12 @@ standalone=(
   test-ly-sessions-236
   test-ly-settings-140
   test-ly-preview-688
+  test-ly-apply-749
   test-magic-lamp-279
   test-magic-lamp-514
   test-magic-lamp-558
   test-magic-lamp-occlusion-701
+  test-magic-lamp-steam-598
   test-native-gtk-menus
   test-numlock-589
   test-panel-sort-603
@@ -114,6 +118,9 @@ standalone=(
   test-xcursor-theme-517
   test-cursor-packs-519
   test-cursor-trails-568
+  test-cursor-trails-settings-568
+  test-cursor-trails-overlay-568
+  test-cursor-trails-modes-568
   test-test-runners
   test-update-confirm-207
   test-auto-update-no-home-619
@@ -143,6 +150,7 @@ standalone=(
   test-local-assistant-mcp-610
   test-local-assistant-write-610
   test-local-assistant-entries-610
+  test-assistant-panel-610
   test-local-assistant-helper-610
   test-updater-status-wording
   test-displays-width-609
@@ -161,6 +169,8 @@ standalone=(
   test-settings-mcp-system-700
   test-demiarch-mcp-bugreport-700
   test-demiarch-mcp-diagnostics-700
+  test-mcp-desktop-mode-700
+  test-mcp-docs-705
   test-date-time-663
   test-wallpaper-574
   test-wallpaper-611

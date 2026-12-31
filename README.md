@@ -167,6 +167,13 @@ and **Popup dim strength** in Settings → Bar, or use the command line:
 These values are stored in `~/.config/demiarch/bar.json` and apply to the next popup.
 Clicking outside still dismisses the popup when dimming is off.
 
+All bar, tray and corner panels share `CornerPanelWindow` and `FloatingPopupPlacer` in
+`core/desktops/shared/hypr/demiarch_gtk.py`, matched by the single `bar-corner-panel`
+rule in `rules.lua` (`org.demiarch.panel.<anchor>`) for unified placement, blur, open/close
+fade, outside-click/cursor-leave dismissal, and panel switching. To add a new panel (such as
+the local assistant anchored bottom-center), pass `anchor="bottom-center"` (normalized to
+`"south"` -> `org.demiarch.panel.south`) to `CornerPanelWindow`.
+
 The app launcher has a sort button to the right of its search
 field. It lists items alphabetically (the default), by most used, or by most recent.
 The launcher remembers its choice. Typing in the app launcher puts the best
@@ -190,6 +197,13 @@ Press `Super+Alt+B` for the next wallpaper in `~/Pictures/Wallpapers`, or
 `Super+Alt+C` to take colors from what is on the screen. With no wallpapers
 of your own, the default `dA` wallpaper is shown and the colors come from
 it.
+
+The **Color Scheme** dropdown in Wallpaper Manager chooses how matugen builds
+these colors. **Expressive** is the default, including on a fresh install.
+The first update with this change switches an existing install to Expressive
+once. If you choose another scheme afterwards, that choice stays, and
+**Modified** appears next to the dropdown; press **Reset** to go back to
+Expressive.
 
 The **Wallpaper Manager** is a thumbnail gallery for pictures and videos (`mpvpaper`
 plays videos): preview or set any wallpaper, choose which ones rotate, and import new

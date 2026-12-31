@@ -1191,6 +1191,17 @@ class Part6SearchIndexTests(unittest.TestCase):
             self.assertIsNotNone(found, key)
             self.assertEqual(found["kind"], "panel", key)
 
+    def test_cursor_trails_are_searchable(self):
+        for query, ident in (
+            ("cursor trails", "cursor/trails-enabled"),
+            ("cursor trail preset", "cursor/trails-preset"),
+            ("cursor trail size", "cursor/trails-size"),
+            ("cursor trail density", "cursor/trails-amount"),
+            ("cursor trail fade", "cursor/trails-fade"),
+        ):
+            with self.subTest(query=query):
+                self.assertIn(ident, self.ids(query))
+
     def test_registry_text_is_indexed(self):
         registry = self.ss.read_registry(self.sw)
         self.assertEqual(set(registered_ids()), set(registry))

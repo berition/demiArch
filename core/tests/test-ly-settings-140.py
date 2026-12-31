@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Login screen settings for ly (demiArch #140).
 
-Checks the soft dA purple gradient default in core/packages/ly/config.ini, the ly-settings
+Checks the calm solid dA purple default in core/packages/ly/config.ini, the ly-settings
 command line (status, get, set, preset, reset, validation, symlinks, the sudo boundary),
 that desktop_ly_config keeps saved settings across converge, and the GTK3 Login Screen
 window, including its inline sudo password prompt.
@@ -137,9 +137,10 @@ class Base(unittest.TestCase):
 
 
 class TestDefault(unittest.TestCase):
-    def test_soft_purple_gradient_default(self):
+    def test_calm_solid_purple_default(self):
         v = parse(DEFAULT)
-        self.assertEqual(v["animation"], "colormix")
+        self.assertEqual(v["animation"], "none")
+        self.assertEqual(v["start_cmd"], "/etc/ly/demiarch-startup.sh")
         self.assertEqual(v["animation_frame_delay"], "60")
         self.assertEqual(v["colormix_col1"], "0x002a1d55")
         self.assertEqual(v["colormix_col2"], "0x003a2380")
@@ -181,7 +182,7 @@ class TestCli(Base):
         res = self.cli("status")
         self.assertEqual(res.returncode, 0, res.stderr)
         lines = res.stdout.strip().splitlines()
-        self.assertEqual(lines[0], "animation = colormix")
+        self.assertEqual(lines[0], "animation = none")
         self.assertIn("bg = 0x002a1d55", lines)
         self.assertEqual(self.cli("status").stdout, res.stdout)
         self.assertEqual(self.cli("get", "animation_frame_delay").stdout, "60\n")
@@ -267,7 +268,7 @@ class TestCli(Base):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(parse(self.config), parse(DEFAULT))
         self.assertFalse(os.path.exists(self.config + ".demiarch-overrides"))
-        self.assertEqual(json.loads(self.cli("--dump").stdout)["preset"], "purple-gradient")
+        self.assertEqual(json.loads(self.cli("--dump").stdout)["preset"], "solid-purple")
 
     def test_symlink_config_rejected(self):
         real = os.path.join(self.tmp, "real.ini")
@@ -356,7 +357,7 @@ class TestConverge(Base):
         dest = self.converge_config(saved)
         v = parse(dest)
         self.assertEqual(v["animation"], "none")
-        self.assertEqual(v["bg"], "0x003a2380")
+        self.assertEqual(v["bg"], "0x002a1d55")
         self.assertEqual(v["hide_key_hints"], "true")
         self.assertEqual(v["waylandsessions"], "/etc/ly/wayland-sessions")
         first = read(dest)
@@ -373,7 +374,7 @@ class TestConverge(Base):
         with open(other, "w") as fh:
             fh.write("animation = doom\n")
         dest = self.converge_config(other, symlink=True)
-        self.assertEqual(parse(dest)["animation"], "colormix")
+        self.assertEqual(parse(dest)["animation"], "none")
 
     def test_numlock_survives_converge_and_old_settings_get_default(self):
         legacy = "hide_borders = true\nclock = %H:%M\n"
@@ -475,18 +476,34 @@ class TestGui(Base):
                 return True
         return False
 
+    def open_prompt(self):
+        self.assertTrue(self.app.model.dirty)
+        self.app.apply_button.clicked()
+        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+
+    def submit(self, password="secret"):
+        self.app.auth_entry.set_text(password)
+        self.app.auth_confirm.clicked()
+
+    def apply_direct(self):
+        self.app.apply_button.clicked()
+        self.assertTrue(self.wait_for(lambda: not self.app.busy))
+
     def test_loads_and_saves_directly(self):
-        self.assertEqual(self.app.animation.get_active_id(), "colormix")
+        self.assertEqual(self.app.animation.get_active_id(), "none")
         self.assertEqual(self.app.frame_delay.get_value_as_int(), 60)
         self.assertEqual(self.app.colors["bg"][0].get_text(), "0x002a1d55")
-        self.assertIn("purple-gradient", self.app.preset_label.get_text())
+        self.assertIn("solid-purple", self.app.preset_label.get_text())
         self.assertFalse(self.app.auth.get_visible())
         self.app.switches["hide_borders"].set_active(True)
         self.pump()
+        self.assertEqual(parse(self.config)["hide_borders"], "false")
+        self.apply_direct()
         self.assertEqual(parse(self.config)["hide_borders"], "true")
         self.assertTrue(self.app.switches["numlock"].get_active())
         self.app.switches["numlock"].set_active(False)
         self.pump()
+        self.apply_direct()
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.assertFalse(self.app.switches["numlock"].get_active())
         self.app.preset_buttons["solid-purple"].clicked()
@@ -496,7 +513,10 @@ class TestGui(Base):
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.app.on_reset()
         self.pump()
-        self.assertEqual(parse(self.config)["animation"], "colormix")
+        self.assertEqual(parse(self.config)["numlock"], "false")
+        self.assertTrue(self.app.model.dirty)
+        self.apply_direct()
+        self.assertEqual(parse(self.config)["animation"], "none")
         self.assertEqual(self.app.frame_delay.get_value_as_int(), 60)
         self.assertEqual(parse(self.config)["numlock"], "true")
         self.assertTrue(self.app.switches["numlock"].get_active())
@@ -520,84 +540,78 @@ class TestGui(Base):
     def test_inline_auth_success(self):
         self.need_password()
         self.app.switches["hide_borders"].set_active(True)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+        self.open_prompt()
         self.assertFalse(self.app.auth_entry.get_visibility())
-        self.assertEqual(self.app.auth_label.get_text(),
-                         "Enter your password to save the login screen settings:")
-        self.app.auth_entry.set_text("secret")
-        self.app.on_auth_submit()
+        self.assertIn("Enter your password", self.app.apply_status.get_text())
+        self.submit()
         self.assertEqual(self.app.auth_entry.get_text(), "")
         self.assertTrue(self.wait_for(lambda: not self.app.busy))
         self.assertEqual(parse(self.config)["hide_borders"], "true")
+        self.assertEqual(self.app.apply_status.get_text(), "Applied")
         self.assertFalse(self.app.auth.get_visible())
         self.assertIsNone(self.app.askpass_server)
         log = read(self.log)
-        self.assertIn("sudo -A", log)
-        self.assertNotIn(" -k ", log)
+        self.assertIn("sudo -k -A", log)
         self.assertNotIn("secret", log)
 
     def test_numlock_saves_through_inline_auth(self):
         self.need_password()
         self.app.switches["numlock"].set_active(False)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
-        self.app.auth_entry.set_text("secret")
-        self.app.on_auth_submit()
+        self.open_prompt()
+        self.submit()
         self.assertTrue(self.wait_for(lambda: not self.app.busy))
         self.assertEqual(parse(self.config)["numlock"], "false")
         self.assertEqual(parse(self.config + ".demiarch-overrides"), {"numlock": "false"})
-        self.assertIn("set numlock false", read(self.log))
+        self.assertIn("apply numlock=false", read(self.log))
 
     def test_inline_auth_cancel_never_runs_sudo(self):
         """Canceling the sudo prompt (even repeatedly) must never invoke sudo or trip faillock."""
         self.need_password()
         for _ in range(4):
             self.app.switches["hide_borders"].set_active(True)
-            self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()),
-                            "inline prompt not shown")
+            self.open_prompt()
             # Submitting an empty password must also never invoke sudo.
-            self.app.auth_entry.set_text("")
-            self.app.on_auth_submit()
+            self.submit("")
             self.assertTrue(self.app.auth.get_visible())
             self.app.on_auth_cancel()
             self.assertTrue(self.wait_for(lambda: not self.app.busy))
             self.assertFalse(self.app.auth.get_visible())
-            self.assertFalse(self.app.switches["hide_borders"].get_active())
+            self.assertTrue(self.app.switches["hide_borders"].get_active(), "cancel keeps pending changes")
         log = read(self.log) if os.path.exists(self.log) else ""
-        self.assertNotIn("sudo -A", log, f"sudo -A was invoked on Cancel: {log}")
+        self.assertEqual(log, "", f"sudo was invoked before confirming: {log}")
         self.assertIsNone(self.app.askpass_server)
         self.assertIsNone(self.app.askpass_wrapper)
 
-    def test_cached_sudo_skips_prompt(self):
-        """When sudo -n true succeeds, save with sudo -n and never show the password prompt."""
+    def test_cached_sudo_still_shows_inline_prompt(self):
+        """Apply is consistent even when sudo has a recent timestamp."""
         self.need_password()
         os.environ["STUB_SUDO_CACHED"] = "1"
         try:
             self.app.switches["hide_borders"].set_active(True)
+            self.open_prompt()
+            self.assertFalse(os.path.exists(self.log))
+            self.submit()
             self.assertTrue(self.wait_for(lambda: not self.app.busy))
             self.assertFalse(self.app.auth.get_visible())
             self.assertEqual(parse(self.config)["hide_borders"], "true")
-            log = read(self.log)
-            self.assertIn("sudo -n true", log)
-            self.assertIn("sudo -n ", log)
-            self.assertNotIn("sudo -A", log)
-            self.assertNotIn(" -k ", log)
         finally:
             os.environ.pop("STUB_SUDO_CACHED", None)
 
     def test_inline_auth_wrong_password_retries_then_cancel(self):
         self.need_password()
         self.app.switches["blank_box"].set_active(False)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()))
-        self.app.auth_entry.set_text("wrong")
-        self.app.on_auth_submit()
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible() and self.app.auth_attempts > 1))
-        self.assertIn("Incorrect password", self.app.auth_error.get_text())
+        self.open_prompt()
+        self.submit("wrong")
+        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible() and self.app.flow == "wrong_password"))
+        self.assertIn("Wrong password", self.app.apply_status.get_text())
         self.app.on_auth_cancel()
         self.assertEqual(self.app.auth_entry.get_text(), "")
         self.assertTrue(self.wait_for(lambda: not self.app.busy))
         self.assertFalse(self.app.auth.get_visible())
         self.assertEqual(parse(self.config)["blank_box"], "true")
-        self.assertTrue(self.app.switches["blank_box"].get_active(), "cancel restores the switch")
+        self.assertTrue(self.app.model.dirty)
+        self.app.discard_button.clicked()
+        self.assertTrue(self.app.switches["blank_box"].get_active(), "discard restores the switch")
         self.assertIsNone(self.app.askpass_wrapper)
 
     def find_scroll(self):
@@ -628,12 +642,173 @@ class TestGui(Base):
         self.assertGreater(before, 100)
         self.assertFalse(self.app.auth.is_ancestor(scroll))
         self.app.switches["hide_borders"].set_active(True)
-        self.assertTrue(self.wait_for(lambda: self.app.auth.get_visible()), "inline prompt not shown")
+        self.open_prompt()
         self.pump(0.4)
         self.assertTrue(self.app.auth.get_mapped())
         self.assertTrue(self.app.auth_entry.has_focus() or self.app.win.get_focus() is self.app.auth_entry)
         self.assertAlmostEqual(adj.get_value(), before, delta=2.0)
         self.assertGreater(adj.get_value(), 100)
+
+
+class TestStartup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ly-startup-140-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.script = os.path.join(CORE, "packages", "ly", "demiarch-startup.sh")
+        self.config = os.path.join(self.tmp, "config.ini")
+        shutil.copy(DEFAULT, self.config)
+        self.marker = os.path.join(self.tmp, "original-ran")
+        self.original = os.path.join(self.tmp, "startup.sh")
+        with open(self.original, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n: > \"%s\"\nexit 7\n" % self.marker)
+        os.chmod(self.original, 0o755)
+
+    def run_startup(self, terminal=None):
+        copy = os.path.join(self.tmp, "demiarch-startup.sh")
+        text = read(self.script).replace("/etc/ly/startup.sh", self.original)
+        if terminal is not None:
+            text = text.replace('"/dev/tty"', repr(terminal))
+        with open(copy, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return subprocess.run(["sh", "-c", "sh \"$0\" \"$1\"", copy, self.config],
+                              capture_output=True, timeout=10, start_new_session=True)
+
+    def simulate(self, mode):
+        """Run the embedded palette program with a simulated virtual console."""
+        sections = read(self.script).splitlines()
+        first = next(n for n, line in enumerate(sections) if line == 'import fcntl')
+        last = sections.index('PY', first)
+        code = chr(10).join(sections[first:last])
+        harness = r"""
+import errno, fcntl, json, os, sys
+mode, config, source = sys.argv[1:4]
+events = []
+real_open, real_close, real_write = os.open, os.close, os.write
+
+def fake_open(path, flags, *args):
+    if path != "/dev/tty":
+        raise AssertionError("unexpected terminal: " + str(path))
+    events.append(["open", path, bool(flags & os.O_NONBLOCK),
+                   flags & os.O_ACCMODE == os.O_WRONLY])
+    return 987
+
+def fake_ioctl(fd, request, arg):
+    events.append(["ioctl", fd, request])
+    if mode == "rejected":
+        raise OSError(errno.ENOTTY, "not a virtual console")
+    return bytes(48)
+
+def fake_write(fd, data):
+    events.append(["write", fd, data.decode("ascii")])
+    if mode == "blocked":
+        raise BlockingIOError(errno.EAGAIN, "would block")
+    if mode == "failed":
+        raise OSError(errno.EIO, "write failed")
+    return len(data)
+
+def fake_close(fd):
+    if fd != 987:
+        real_close(fd)
+
+os.open, os.write, os.close = fake_open, fake_write, fake_close
+fcntl.ioctl = fake_ioctl
+sys.argv = ["-", config]
+exec(compile(source, "demiarch-startup.sh", "exec"), {"__name__": "__main__"})
+real_write(1, json.dumps(events).encode())
+"""
+        res = subprocess.run([sys.executable, "-I", "-c", harness, mode, self.config, code],
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
+        import json
+        return json.loads(res.stdout)
+
+    def test_startup_script_is_installed_and_scoped(self):
+        self.assertTrue(os.path.isfile(self.script))
+        self.assertTrue(os.access(self.script, os.X_OK))
+        setup = read(os.path.join(CORE, "lib", "desktop.sh"))
+        self.assertIn("packages/ly/demiarch-startup.sh", setup)
+        self.assertIn("/etc/ly/demiarch-startup.sh", setup)
+        self.assertIn("original=/etc/ly/startup.sh", read(self.script))
+        v = parse(DEFAULT)
+        self.assertEqual(v["animation"], "none")
+        self.assertNotEqual(v["animation"], "colormix")
+        self.assertEqual(v["bg"], "0x002a1d55")
+        self.assertEqual(v["start_cmd"], "/etc/ly/demiarch-startup.sh")
+
+    def test_writes_purple_only_after_checking_linux_vt(self):
+        events = self.simulate("vt")
+        self.assertEqual(events, [
+            ["open", "/dev/tty", True, True],
+            ["ioctl", 987, 0x4B70],
+            ["write", 987, chr(27) + "]P02a1d55"],
+        ])
+        events = self.simulate("rejected")
+        self.assertEqual([e[0] for e in events], ["open", "ioctl"])
+
+    def test_animated_background_leaves_palette_alone(self):
+        with open(self.config, "w", encoding="utf-8") as fh:
+            fh.write("animation = colormix\nbg = 0x002a1d55\n")
+        self.assertEqual(self.simulate("vt"), [])
+
+    def test_exit_zero_when_not_a_virtual_console(self):
+        target = os.path.join(self.tmp, "not-a-vt")
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("")
+        res = self.run_startup(target)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, b"")
+        self.assertEqual(res.stderr, b"")
+        with open(target, "rb") as fh:
+            self.assertEqual(fh.read(), b"")
+        # The original ly startup script still ran, even though it returned 7.
+        self.assertTrue(os.path.exists(self.marker))
+
+        import pty
+        master, slave = pty.openpty()
+        try:
+            res = self.run_startup(os.ttyname(slave))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr, b"")
+            os.set_blocking(master, False)
+            with self.assertRaises(BlockingIOError):
+                os.read(master, 100)
+        finally:
+            os.close(master)
+            os.close(slave)
+
+        res = self.run_startup()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, b"")
+
+    def test_exit_zero_when_write_fails(self):
+        for mode in ("blocked", "failed"):
+            with self.subTest(mode=mode):
+                events = self.simulate(mode)
+                self.assertEqual([e[0] for e in events], ["open", "ioctl", "write"])
+
+        # Make the embedded program's write fail inside the complete script as well.
+        copy = os.path.join(self.tmp, "failing.sh")
+        text = read(self.script).replace("/etc/ly/startup.sh", self.original)
+        text = text.replace('"/dev/tty"', repr(os.path.join(self.tmp, "terminal")))
+        with open(os.path.join(self.tmp, "terminal"), "wb"):
+            pass
+        text = text.replace("fcntl.ioctl(fd, GIO_CMAP, bytes(48))", "pass")
+        text = text.replace('os.write(fd, data.encode("ascii"))',
+                            'open(%r, "wb").close()\n'
+                            '        raise OSError("simulated write failure")'
+                            % os.path.join(self.tmp, "write-attempted"))
+        with open(copy, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        res = subprocess.run(["sh", copy, self.config], capture_output=True, timeout=10)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "write-attempted")))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, b"")
+        self.assertEqual(res.stderr, b"")
+
+        res = self.run_startup(os.path.join(self.tmp, "missing", "terminal"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, b"")
 
 
 if __name__ == "__main__":

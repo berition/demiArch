@@ -48,6 +48,21 @@ tool_names() {
   done | sort -t$'\t' -k1,1n -k2,2 | cut -f2
 }
 
+print_agent_info() {
+  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio\n'
+  printf '               (read-only by default; --allow-writes enables changes)\n'
+  printf 'MCP tools:     get_system_info, run_diagnostics, read_logs, draft_bug_report\n'
+  printf '               and settings tools; see the agent guide for the full list\n'
+  printf 'Redaction:     mcp_redact removes personal identifiers from system info,\n'
+  printf '               diagnostics, logs and drafts\n'
+  printf 'Desktop mode:  get_system_info and draft_bug_report read desktop_mode.py,\n'
+  printf '               the same mode as Settings and demiarch mode\n'
+  printf 'Bug drafts:    %s\n' '${XDG_STATE_HOME:-~/.local/state}/demiarch/bug-reports/drafts'
+  printf '               Saved locally after your approval.\n'
+  printf '               Nothing is submitted automatically.\n'
+  printf '               Review the draft before submitting it.\n'
+}
+
 cmd_help() {
   printf '%sdemiarch %s%s\n\n' "$C_BOLD" "$(demiarch_version)" "$C_RESET"
   printf 'Run demiarch on its own to open the menu, or run a tool directly:\n\n'
@@ -60,7 +75,7 @@ cmd_help() {
     help "Show this list" version "Print the version"
   printf 'Documentation: %s\nAgent guide:   %s\n' \
     "https://github.com/berition/demiArch/tree/main/docs" /usr/share/doc/demiarch/AGENTS.md
-  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio (read-only; --allow-writes enables changes)\n'
+  print_agent_info
 }
 
 cmd_about() {
@@ -70,7 +85,7 @@ cmd_about() {
   printf 'Documentation: %s\n' "https://github.com/berition/demiArch/tree/main/docs"
   printf 'Issues:        %s\n' "https://github.com/berition/demiArch/issues"
   printf 'Agent guide:   %s\n' /usr/share/doc/demiarch/AGENTS.md
-  printf 'Agents:        demiarch mcp starts the settings MCP server over stdio (read-only; --allow-writes enables changes)\n'
+  print_agent_info
 }
 
 run_tool() {

@@ -15,9 +15,14 @@ Hyprland floats and centers the window (rules.lua, "utilities-float").
 Without GTK3 / python-gobject the import raises ImportError; callers fall back gracefully.
 """
 import ctypes
+import fcntl
 import json
+import math
 import os
 import re
+import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -57,10 +62,43 @@ BAR_HEIGHT = 44  # both Waybar bars are 44px tall
 PANEL_NAMESPACE = "demiarch-bar-panel"
 BACKDROP_NAMESPACE = "demiarch-bar-panel-backdrop"
 FLOATING_BACKDROP_NAMESPACE = "demiarch-floating-popup-backdrop"
+PANEL_BG_ALPHA = 0.88  # translucent surface so Hyprland background blur shows through
 ANCHORS = (
     "center", "north", "south", "east", "west",
     "northwest", "northeast", "southwest", "southeast",
 )
+ANCHOR_ALIASES = {
+    "bottom-center": "south",
+    "bottom_center": "south",
+    "bottom": "south",
+    "top-center": "north",
+    "top_center": "north",
+    "top": "north",
+    "left": "west",
+    "right": "east",
+    "top-left": "northwest",
+    "top_left": "northwest",
+    "top-right": "northeast",
+    "top_right": "northeast",
+    "bottom-left": "southwest",
+    "bottom_left": "southwest",
+    "bottom-right": "southeast",
+    "bottom_right": "southeast",
+    "centre": "center",
+}
+
+
+def normalize_panel_anchor(anchor, default="southeast"):
+    """Normalize an anchor name or alias (e.g. 'bottom-center' -> 'south')."""
+    if not isinstance(anchor, str):
+        return default
+    key = anchor.strip().lower()
+    if key == "calendar" or key in ANCHORS:
+        return key
+    mapped = ANCHOR_ALIASES.get(key)
+    if mapped is not None:
+        return mapped
+    return default
 
 # The first palette, the same defaults as waybar/colors.css.
 DEFAULTS = {
@@ -180,7 +218,7 @@ window.demiarch-panel, .demiarch-panel {{
   font-size: 11pt;
 }}
 .demiarch-panel headerbar {{
-  background-color: {container};
+  background-color: alpha({container}, 0.88);
   background-image: none;
   color: {text};
   border-bottom: 2px solid alpha({primary}, 0.35);
@@ -214,9 +252,10 @@ window.demiarch-panel, .demiarch-panel {{
 .demiarch-panel switch:checked {{ background-color: {primary}; }}
 .demiarch-panel switch slider {{ background-color: {text}; border-radius: 12px; }}
 /* Floating corner popups (#536, #697): GTK draws the border and rounding so border and
-   content fade together; Hyprland rules set border_size = 0, no_shadow, no_blur. */
+   content fade together; Hyprland's shared bar-corner-panel rule blurs behind this
+   translucent surface. */
 .demiarch-panel-frame {{
-  background-color: {surface};
+  background-color: alpha({surface}, 0.88);
 }}
 .demiarch-panel scrolledwindow, .demiarch-panel viewport {{ background-color: transparent; }}
 .demiarch-panel scale trough {{
@@ -239,7 +278,7 @@ window.demiarch-calendar-overlay, window.demiarch-calendar-window {{
   background-color: transparent;
 }}
 .demiarch-calendar {{
-  background-color: {surface};
+  background-color: alpha({surface}, 0.88);
   color: {text};
   padding: 12px 14px 14px 14px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
@@ -487,7 +526,7 @@ def palette(path=None):
     return colors
 
 
-def popup_border_css(settings=None, primary="@primary"):
+def popup_border_css(settings=None, primary="@primary", selectors=None):
     """CSS rules drawing the Hyprland-matched border inside floating corner popups and Calendar (#697)."""
     s = settings or tooltip_border_settings()
     color = s.get("color") or primary
@@ -497,6 +536,13 @@ def popup_border_css(settings=None, primary="@primary"):
     w_px = _css_px(width)
     r_px = _css_px(radius)
     ir_px = _css_px(inner_radius)
+    if selectors is not None:
+        return (
+            "\n" + ", ".join(selectors) + " {\n"
+            "  border: " + w_px + "px solid " + color + ";\n"
+            "  border-radius: " + r_px + "px;\n"
+            "}\n"
+        )
     return (
         "\nwindow.demiarch-panel {\n"
         "  background-color: transparent;\n"
@@ -638,6 +684,25 @@ def init(wm_class=APP_CLASS):
     _theme_provider = provider
     watch_colors(provider, initial_css=css)
     return provider
+
+
+def modified_controls(Gtk, modified, tooltip, on_reset):
+    """Shared Modified badge and Reset button for a setting that differs from its default."""
+    badge = Gtk.Label(label="Modified")
+    style(badge, "demiarch-badge")
+    reset = Gtk.Button(label="Reset")
+    reset.set_tooltip_text(tooltip)
+    reset.connect("clicked", on_reset)
+    pair = (badge, reset)
+    for widget in pair:
+        widget.set_no_show_all(True)
+    sync_modified_controls(pair, modified)
+    return pair
+
+
+def sync_modified_controls(pair, modified):
+    for widget in pair:
+        widget.set_visible(bool(modified))
 
 
 def style(widget, *classes):
@@ -973,6 +1038,35 @@ def panel_pidfile():
     return os.path.join(runtime, f"demiarch-bar-panel.{os.getuid()}")
 
 
+def panel_timing_enabled():
+    """True when DEMIARCH_PANEL_TIMING=1 or popup debugging is enabled."""
+    if os.environ.get("DEMIARCH_PANEL_TIMING") == "1":
+        return True
+    return popup_debug_enabled()
+
+
+def panel_timing_log(panel, stage, **fields):
+    """Append a monotonic timestamp timing line to $XDG_RUNTIME_DIR/demiarch-popup.log."""
+    if not panel_timing_enabled():
+        return
+    try:
+        rt = secure_runtime_dir()
+        path = os.path.join(rt, "demiarch-popup.log")
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        mono_ms = round(time.monotonic() * 1000.0, 2)
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [timing] panel={panel!r} stage={stage!r} t_mono_ms={mono_ms:.2f}"
+        if extras:
+            line += " " + extras
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
 def popup_debug_enabled():
     """True when DEMIARCH_POPUP_DEBUG=1 or $XDG_RUNTIME_DIR/demiarch-popup-debug exists."""
     if os.environ.get("DEMIARCH_POPUP_DEBUG") == "1":
@@ -996,6 +1090,29 @@ def popup_debug_log(component, message, **fields):
         ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
         extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
         line = f"{ts} pid={os.getpid()} [{component}] {message}"
+        if extras:
+            line += " " + extras
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def panel_debug_log(step, **fields):
+    """Append a timestamped panel step to $XDG_RUNTIME_DIR/demiarch-popup.log.
+
+    Enabled only by DEMIARCH_PANEL_DEBUG=1, so normal runs write nothing.
+    """
+    if os.environ.get("DEMIARCH_PANEL_DEBUG") != "1":
+        return
+    try:
+        path = os.path.join(secure_runtime_dir(), "demiarch-popup.log")
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts = f"{time.strftime('%Y-%m-%d %H:%M:%S', lt)}.{ms:03d}"
+        extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+        line = f"{ts} pid={os.getpid()} [panel-debug] {step}"
         if extras:
             line += " " + extras
         with open(path, "a", encoding="utf-8") as fh:
@@ -1039,6 +1156,43 @@ def record_panel_focus_close(app_id, now_ms=None):
         return None
 
 
+def _split_panel_record(text):
+    """Parse a bar-panel pidfile record "APP PID [TOKEN]".
+
+    The optional third field is the open generation (token). Returns
+    (app, pid, token) or (None, None, None).
+    """
+    parts = str(text or "").strip().split()
+    if len(parts) < 2:
+        return None, None, None
+    return parts[0], parts[1], (parts[2] if len(parts) >= 3 else None)
+
+
+def _next_panel_token_locked():
+    """Return a new, ever-increasing open token. Caller holds the pidfile lock."""
+    path = panel_pidfile() + ".gen"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            current = int(fh.read().strip() or 0)
+    except (OSError, ValueError):
+        current = 0
+    current += 1
+    try:
+        _atomic_write_text(path, f"{current}\n")
+    except OSError:
+        pass
+    return str(current)
+
+
+def current_panel_token():
+    """Token of the panel currently recorded in the shared pidfile, or None."""
+    try:
+        with open(panel_pidfile(), encoding="utf-8") as fh:
+            return _split_panel_record(fh.read())[2]
+    except OSError:
+        return None
+
+
 def is_panel_owner(app_id):
     path = panel_pidfile()
     try:
@@ -1046,13 +1200,32 @@ def is_panel_owner(app_id):
             line = fh.read().strip()
     except OSError:
         return False
-    return line == f"{app_id} {os.getpid()}"
+    app, pid, _token = _split_panel_record(line)
+    return app == app_id and pid == str(os.getpid())
 
 
 def write_panel_pid(app_id):
+    """Record this process as the open bar panel, keeping its open token when it has one.
+
+    bar-panel.sh and claim_bar_panel() write "APP PID TOKEN". Re-writing the record for
+    the same app and pid keeps that token; otherwise a new token is assigned.
+    """
     path = panel_pidfile()
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(f"{app_id} {os.getpid()}\n")
+    lock_path = path + ".lock"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        token = None
+        try:
+            with open(path, encoding="utf-8") as fh:
+                app, pid, token = _split_panel_record(fh.read())
+            if app != app_id or pid != str(os.getpid()):
+                token = None
+        except OSError:
+            token = None
+        if not token:
+            token = _next_panel_token_locked()
+        _atomic_write_text(path, f"{app_id} {os.getpid()} {token}\n")
     return path
 
 
@@ -1063,16 +1236,374 @@ def clear_panel_pid(app_id=None):
             line = fh.read().strip()
     except OSError:
         return
-    parts = line.split()
-    if len(parts) != 2:
+    stored_app, stored_pid, _token = _split_panel_record(line)
+    if stored_app is None:
         return
-    stored_app, stored_pid = parts
     if app_id and stored_app != app_id:
         return
     if stored_pid != str(os.getpid()):
         return
     try:
         os.remove(path)
+    except OSError:
+        pass
+
+
+def _panel_pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _terminate_panel_pid(pid, wait_sec=0.25):
+    try:
+        pid = int(pid)
+    except (ValueError, TypeError):
+        return
+    if pid <= 1 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + float(wait_sec)
+    while time.monotonic() < deadline and _panel_pid_alive(pid):
+        time.sleep(0.01)
+
+
+def _panel_closed_just_now(app_id, window_ms=400):
+    closed = panel_closed_file()
+    try:
+        with open(closed, encoding="utf-8") as fh:
+            parts = fh.read().strip().split()
+    except OSError:
+        return False
+    if len(parts) != 2 or parts[0] != app_id:
+        return False
+    try:
+        delta = int(time.time() * 1000) - int(parts[1])
+    except ValueError:
+        return False
+    if 0 <= delta < int(window_ms):
+        try:
+            os.remove(closed)
+        except OSError:
+            pass
+        return True
+    return False
+
+
+def claim_bar_panel(app_id, pid=None):
+    """Atomically claim or toggle the shared bar-panel pidfile under flock.
+
+    Matches bar-panel.sh so Python-launched panels (Calendar, Menu, Launcher, Assistant)
+    switch directly with shell-launched panels (Sound, Bluetooth, Network, Updater).
+    Returns 'toggle' when the same panel was already open (or closed by focus-out on this
+    click), or 'open' after signaling any different open panel and claiming the pidfile.
+    """
+    my_pid = os.getpid() if pid is None else int(pid)
+    pid_path = panel_pidfile()
+    lock_path = pid_path + ".lock"
+    os.makedirs(os.path.dirname(pid_path), exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        stored_app = stored_pid = None
+        try:
+            with open(pid_path, encoding="utf-8") as fh:
+                parts = fh.read().strip().split()
+            if len(parts) >= 2:
+                stored_app, stored_pid = parts[0], int(parts[1])
+        except (OSError, ValueError):
+            stored_app = stored_pid = None
+        if stored_app and stored_pid and _panel_pid_alive(stored_pid):
+            if stored_pid != my_pid:
+                _terminate_panel_pid(stored_pid)
+            if stored_app == app_id:
+                try:
+                    os.remove(pid_path)
+                except OSError:
+                    pass
+                return "toggle"
+        else:
+            if stored_app is not None:
+                try:
+                    os.remove(pid_path)
+                except OSError:
+                    pass
+            if _panel_closed_just_now(app_id):
+                return "toggle"
+        _atomic_write_text(pid_path, f"{app_id} {my_pid} {_next_panel_token_locked()}\n")
+        return "open"
+
+
+def close_notification_center():
+    """Close the swaync notification center in the background if it is showing (#694).
+
+    swaync is a separate layer surface and is not recorded in the shared bar-panel
+    pidfile. Check Hyprland's layers first so that swaync-client is never called
+    when the notification center is hidden or swaync is not running.
+    """
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return None
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("namespace") == "swaync-control-center":
+                return True
+            return any(walk(value) for value in node.values())
+        if isinstance(node, list):
+            return any(walk(value) for value in node)
+        return False
+
+    def worker():
+        try:
+            client = shutil.which("swaync-client")
+            if not client:
+                return
+            layers = hyprctl_json(["layers"], timeout=0.5)
+            if not walk(layers):
+                return
+            subprocess.run(
+                [client, "-cp"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, RecursionError):
+            pass
+
+    try:
+        thread = threading.Thread(target=worker, name="close-notification-center", daemon=True)
+        thread.start()
+    except RuntimeError:
+        return None
+    return thread
+
+
+def close_other_bar_panel(app_id):
+    """Close any other bar panel currently recorded in the shared pidfile."""
+    pid_path = panel_pidfile()
+    lock_path = pid_path + ".lock"
+    os.makedirs(os.path.dirname(pid_path), exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            with open(pid_path, encoding="utf-8") as fh:
+                parts = fh.read().strip().split()
+        except OSError:
+            return False
+        if len(parts) < 2:
+            return False
+        stored_app, stored_pid = parts[0], parts[1]
+        own_proxy = _resident_panel.get("proc")
+        own_proxy_pid = str(own_proxy.pid) if own_proxy is not None else None
+        if stored_app == app_id or stored_pid == str(os.getpid()) or (own_proxy_pid and stored_pid == own_proxy_pid):
+            return False
+        if _panel_pid_alive(stored_pid):
+            _terminate_panel_pid(stored_pid)
+        try:
+            os.remove(pid_path)
+        except OSError:
+            pass
+        return True
+
+
+_resident_panel = {"proc": None, "app_id": None, "token": None}
+
+# Proxy process registered in the shared bar-panel pidfile on behalf of a resident
+# daemon (anchored demiarch_menu.py menus, anchored app-launcher.py drawer). The
+# pidfile protocol closes a panel with SIGTERM, which would stop a resident daemon,
+# so the proxy takes the SIGTERM and asks the daemon to hide instead (or SIGTERMs a
+# one-shot owner, which exits on its own). Closing the proxy's stdin tells it to
+# leave quietly when the panel closes by itself.
+_RESIDENT_PROXY_CODE = """
+import os, select, signal, subprocess, sys
+owner = int(sys.argv[1])
+dismiss = sys.argv[2:]
+# The first dismiss argument is the open generation (token) this proxy stands for.
+# It is exported so the daemon's dismiss command can ignore a close that belongs to
+# an older generation (a late close must not hide the panel that opened after it).
+if dismiss:
+    os.environ["DEMIARCH_PANEL_TOKEN"] = dismiss.pop(0)
+parent = os.getppid()
+term = []
+rfd, wfd = os.pipe()
+os.set_blocking(rfd, False)
+os.set_blocking(wfd, False)
+signal.set_wakeup_fd(wfd, warn_on_full_buffer=False)
+signal.signal(signal.SIGTERM, lambda *_: term.append(1))
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+# SIGTERM is blocked at spawn so a switch right after opening cannot kill the proxy
+# before this handler is installed; a pending SIGTERM is delivered once unblocked.
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+while True:
+    if not term:
+        try:
+            ready, _, _ = select.select([0, rfd], [], [], 0.2)
+        except (InterruptedError, OSError):
+            ready = []
+    else:
+        ready = []
+    if rfd in ready:
+        try:
+            os.read(rfd, 64)
+        except OSError:
+            pass
+    if 0 in ready:
+        try:
+            data = os.read(0, 64)
+        except OSError:
+            data = b""
+        if not data:
+            sys.exit(0)
+    if term:
+        if dismiss:
+            try:
+                # Fire-and-forget so the proxy exits immediately on SIGTERM instead of
+                # deadlocking with the daemon's release_resident_bar_panel() proc.wait()
+                # and bar-panel.sh's flock wait loop.
+                subprocess.Popen(
+                    dismiss,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except Exception:
+                pass
+        elif owner > 1:
+            try:
+                os.kill(owner, signal.SIGTERM)
+            except OSError:
+                pass
+        sys.exit(0)
+    if os.getppid() != parent:
+        sys.exit(0)
+"""
+
+
+def _write_panel_pid_locked(app_id, pid, token=None):
+    path = panel_pidfile()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        if token is None:
+            token = _next_panel_token_locked()
+        _atomic_write_text(path, f"{app_id} {int(pid)} {token}\n")
+    return token
+
+
+def register_resident_bar_panel(app_id, dismiss_cmd=None):
+    """Record an open resident-daemon panel in the shared bar-panel pidfile.
+
+    Stores a proxy pid, so bar-panel.sh and close_other_bar_panel() close the panel
+    through the normal SIGTERM path without stopping the daemon. dismiss_cmd is the
+    daemon's hide command; without it the proxy SIGTERMs this process (one-shot).
+    Calling it again for the same open panel keeps the existing proxy.
+    """
+    app_id = str(app_id or "panel")
+    proc = _resident_panel["proc"]
+    if proc is not None and proc.poll() is None and _resident_panel["app_id"] == app_id:
+        token = _write_panel_pid_locked(app_id, proc.pid, _resident_panel.get("token"))
+        _resident_panel["token"] = token
+        return proc.pid
+    release_resident_bar_panel()
+    path = panel_pidfile()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "w", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        token = _next_panel_token_locked()
+    argv = [sys.executable, "-c", _RESIDENT_PROXY_CODE, str(os.getpid())]
+    if dismiss_cmd:
+        argv.append(str(token))
+    if dismiss_cmd:
+        argv.extend(str(part) for part in dismiss_cmd)
+    blocked = None
+    try:
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    except (AttributeError, OSError, ValueError):
+        blocked = None
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    finally:
+        if blocked is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    # Reap the proxy promptly when it exits on SIGTERM so kill -0 in bar-panel.sh
+    # does not see a zombie waiting for release_resident_bar_panel().
+    threading.Thread(target=proc.wait, name="panel-proxy-reap", daemon=True).start()
+    _resident_panel["proc"] = proc
+    _resident_panel["app_id"] = app_id
+    _resident_panel["token"] = token
+    _write_panel_pid_locked(app_id, proc.pid, token)
+    return proc.pid
+
+
+def resident_bar_panel_token():
+    """Token of this process's currently registered resident panel, or None."""
+    return _resident_panel.get("token")
+
+
+def panel_close_token_is_stale(token):
+    """True when a close request names an older open generation than the current one."""
+    if token is None or token == "":
+        return False
+    current = resident_bar_panel_token()
+    if current is None:
+        return False
+    return str(token) != str(current)
+
+
+def release_resident_bar_panel(app_id=None, token=None):
+    """Stop this process's panel proxy and clear the pidfile if it still names it."""
+    proc = _resident_panel["proc"]
+    if proc is None:
+        return
+    if app_id and _resident_panel["app_id"] and str(app_id) != _resident_panel["app_id"]:
+        return
+    if token is not None and str(token) != str(_resident_panel.get("token")):
+        return
+    _resident_panel["proc"] = None
+    _resident_panel["app_id"] = None
+    _resident_panel["token"] = None
+    try:
+        if proc.stdin is not None:
+            proc.stdin.close()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+    path = panel_pidfile()
+    try:
+        with open(path + ".lock", "w", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    parts = fh.read().strip().split()
+            except OSError:
+                return
+            if len(parts) >= 2 and parts[1] == str(proc.pid):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
     except OSError:
         pass
 
@@ -1172,6 +1703,17 @@ def popup_dim_monitor(display, source=None, placer=None):
         monitor = display.get_monitor_at_point(int(x + w / 2), int(y + h / 2))
         if monitor is not None:
             return monitor
+        cx, cy = x + w / 2.0, y + h / 2.0
+        best = min(
+            (m for m in monitors if m is not None),
+            key=lambda m: (
+                (m.get_geometry().x + m.get_geometry().width / 2.0 - cx) ** 2
+                + (m.get_geometry().y + m.get_geometry().height / 2.0 - cy) ** 2
+            ),
+            default=None,
+        )
+        if best is not None:
+            return best
     monitor, _ = _monitor_for_pointer()
     return monitor
 
@@ -1332,12 +1874,51 @@ PANEL_OWN_MOVE_SEC = 0.45  # after our move, a shifted position is still ours
 PANEL_DEFAULT_BORDER = 3
 PANEL_PLACEMENT_GUARD_SEC = 0.35
 PANEL_FOCUS_OUT_MS = 120
+PANEL_LEAVE_CLOSE_MS = 350
+
+
+def _hyprland_socket_path():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
+        return None
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    path = os.path.join(rt, "hypr", sig, ".socket.sock")
+    return path if os.path.exists(path) else None
+
+
+def _hyprland_socket_request(command, timeout=1.0):
+    """Send one raw IPC command to Hyprland's .socket.sock, or return None if unavailable."""
+    sock_path = _hyprland_socket_path()
+    if not sock_path:
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(sock_path)
+            sock.sendall(command.encode("utf-8"))
+            chunks = []
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        return b"".join(chunks).decode("utf-8", "replace")
+    except OSError:
+        return None
 
 
 def hyprctl_json(args, timeout=1.0):
-    """Run hyprctl -j <args> without a shell and parse JSON, or return None."""
+    """Query Hyprland JSON via .socket.sock (falling back to hyprctl -j <args>)."""
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return None
+    raw = _hyprland_socket_request("j/" + " ".join(str(a) for a in args), timeout=timeout)
+    if raw is not None:
+        if not raw.strip():
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
     try:
         proc = subprocess.run(
             ["hyprctl", "-j", *args],
@@ -1357,9 +1938,12 @@ def hyprctl_json(args, timeout=1.0):
 
 
 def hyprctl_dispatch(expr, timeout=1.0):
-    """Run a single Hyprland dispatcher without a shell."""
+    """Run a single Hyprland dispatcher via .socket.sock (falling back to hyprctl)."""
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return False
+    raw = _hyprland_socket_request(f"/dispatch {expr}", timeout=timeout)
+    if raw is not None:
+        return raw.strip() in ("ok", "")
     try:
         proc = subprocess.run(
             ["hyprctl", "dispatch", expr],
@@ -1436,18 +2020,72 @@ def pick_monitor_for_cursor(monitors, cursor=None):
     return enabled[0]
 
 
+def scale_placement_tolerance(monitor):
+    """Logical-px rounding tolerance for fractional-scaled Hyprland monitors (1.0..2.0+)."""
+    scale = 1.0
+    if isinstance(monitor, dict):
+        try:
+            scale = float(monitor.get("scale") or 1.0)
+        except (TypeError, ValueError):
+            scale = 1.0
+    if scale <= 0:
+        scale = 1.0
+    return max(2, int(math.ceil(scale)) + 1)
+
+
+def compute_panel_geometry(anchor, width, height, monitor,
+                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=PANEL_CORNER_GAP):
+    """Compute logical placement and clamped size for a floating panel on monitor.
+
+    All outputs are in global logical pixels (physical width/height divided by monitor
+    scale, with odd transforms rotated), so 4K at 1.5x (2560x1440 logical), 1.25x, 2.0x,
+    and 1080p at 1.0x share the exact same coordinate space.
+    """
+    mon_rect, work_rect = monitor_logical_rect(monitor)
+    mx, my, mw, mh = mon_rect
+    wx, wy, ww, wh = work_rect
+    scale = float(monitor.get("scale") or 1.0) if isinstance(monitor, dict) else 1.0
+    if scale <= 0:
+        scale = 1.0
+    b = max(0, int(round(float(border))))
+    req_w = max(1, int(round(float(width))))
+    req_h = max(1, int(round(float(height))))
+    max_w = max(1, ww - 2 * b)
+    max_h = max(1, wh - 2 * b)
+    w = min(req_w, max_w)
+    h = min(req_h, max_h)
+    norm_anchor = normalize_panel_anchor(anchor, default="southeast")
+    tx, ty = compute_popup_position(
+        norm_anchor, w, h, monitor,
+        gap=gap, border=b, calendar_top_gap=calendar_top_gap,
+    )
+    return {
+        "anchor": norm_anchor,
+        "scale": scale,
+        "monitor_rect": mon_rect,
+        "work_area": work_rect,
+        "size": (w, h),
+        "target": (tx, ty),
+        "tolerance": scale_placement_tolerance(monitor),
+    }
+
+
 def compute_popup_position(anchor, width, height, monitor,
-                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=4):
+                           gap=PANEL_CORNER_GAP, border=0, calendar_top_gap=PANEL_CORNER_GAP):
     """Compute global logical (x, y) for a floating popup on monitor's usable work area."""
-    _, (wx, wy, ww, wh) = monitor_logical_rect(monitor)
+    (mx, my, mw, mh), (wx, wy, ww, wh) = monitor_logical_rect(monitor)
     w = max(1, int(round(float(width))))
     h = max(1, int(round(float(height))))
     b = max(0, int(round(float(border))))
-    if anchor == "calendar":
+    norm = normalize_panel_anchor(anchor, default="southeast")
+    if norm == "calendar":
         tx = wx + (ww - w) // 2
         ty = wy + max(0, int(calendar_top_gap)) + b
+    elif norm == "center":
+        tx = wx + (ww - w) // 2
+        ty = wy + (wh - h) // 2
     else:
-        edges = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
+        edges = norm if norm in ANCHORS else "southeast"
         inset = max(0, int(gap)) + b
         if "west" in edges:
             tx = wx + inset
@@ -1468,7 +2106,6 @@ def compute_popup_position(anchor, width, height, monitor,
     max_y = wy + wh - h - b
     ty = min_y if max_y < min_y else max(min_y, min(ty, max_y))
     # Keep the whole panel inside the monitor's logical rect, not only the work area.
-    (mx, my, mw, mh), _ = monitor_logical_rect(monitor)
     tx = max(mx, min(tx, mx + mw - w))
     ty = max(my, min(ty, my + mh - h))
     return int(tx), int(ty)
@@ -1476,6 +2113,15 @@ def compute_popup_position(anchor, width, height, monitor,
 
 def find_popup_client(clients, wm_class, pid=None):
     """Find our mapped popup window in hyprctl clients JSON."""
+    found = _find_popup_client(clients, wm_class, pid)
+    panel_debug_log(
+        "class-lookup", wm_class=wm_class, pid=pid,
+        found=bool(found), client_class=(found or {}).get("class"),
+    )
+    return found
+
+
+def _find_popup_client(clients, wm_class, pid=None):
     if not clients or not wm_class:
         return None
     fallback = None
@@ -1500,7 +2146,7 @@ PANEL_EARLY_SIZES = {
 
 
 def prepare_corner_placement(anchor, wm_class, gap=PANEL_CORNER_GAP, border=None,
-                             calendar_top_gap=4, cursor=None, pid=None, size=None):
+                             calendar_top_gap=PANEL_CORNER_GAP, cursor=None, pid=None, size=None):
     """Register a one-shot window.open handler that places a corner popup before it is shown.
 
     Same pattern as prepare_settings_placement (#642): hyprctl eval installs hl.on("window.open"),
@@ -1510,7 +2156,7 @@ def prepare_corner_placement(anchor, wm_class, gap=PANEL_CORNER_GAP, border=None
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return False
     pid = os.getpid() if pid is None else int(pid)
-    anchor = anchor if anchor in ANCHORS or anchor == "calendar" else "southeast"
+    anchor = normalize_panel_anchor(anchor, default="southeast")
     if border is None:
         border = PANEL_DEFAULT_BORDER
         opt = hyprctl_json(["getoption", "general:border_size"])
@@ -1589,6 +2235,9 @@ local function target(m, w, h)
   if anchor == "calendar" then
     tx = wx + math.floor((ww - w) / 2)
     ty = wy + math.max(0, cal_gap) + border
+  elseif anchor == "center" then
+    tx = wx + math.floor((ww - w) / 2)
+    ty = wy + math.floor((wh - h) / 2)
   else
     local inset = math.max(0, gap) + border
     if string.find(anchor, "west", 1, true) then
@@ -1649,6 +2298,7 @@ sub = hl.on("window.open", function(w)
       hl.dispatch(hl.dsp.window.resize({ x = width, y = height, window = sel }))
     end
   end
+  hl.dispatch(hl.dsp.window.tag({ tag = "+demiarch-popup-hidden", window = sel }))
   local tx, ty = target(m, width, height)
   hl.dispatch(hl.dsp.window.move({ x = tx, y = ty, window = sel }))
   placed_x, placed_y, placed_w, placed_h = tx, ty, width, height
@@ -1673,11 +2323,15 @@ end)
         int(size[1]) if size else 0,
     )
     ok = False
-    try:
-        proc = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=2)
-        ok = proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        ok = False
+    raw = _hyprland_socket_request(f"/eval {lua}", timeout=2.0)
+    if raw is not None:
+        ok = raw.strip() in ("ok", "")
+    else:
+        try:
+            proc = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=2)
+            ok = proc.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
     popup_debug_log(
         "placer", "handler_registered",
         anchor=anchor, wm_class=wm_class, pid=pid, border=border,
@@ -1687,7 +2341,7 @@ end)
 
 
 
-POPUP_OPEN_ANIM_MS = 140
+POPUP_OPEN_ANIM_MS = 50
 POPUP_CLOSE_ANIM_MS = 90
 _popup_anim_enabled_cache = None
 
@@ -1796,13 +2450,18 @@ class PopupOpacityAnimation:
         self.targets = []
         self._clock = clock or time.monotonic
         self._source = None
+        self._tick_id = None
+        self._tick_widget = None
+        self.driver = None
         self._start_value = 0.0
         self._end_value = 1.0
-        self._duration = 0.14
+        self._duration = POPUP_OPEN_ANIM_MS / 1000.0
         self._started_at = 0.0
         self._on_done = None
         self.running = False
         self.value = 0.0
+        self._tick_count = 0
+        self._last_applied = None
         if targets:
             for target in targets:
                 self.add_target(target)
@@ -1812,10 +2471,16 @@ class PopupOpacityAnimation:
             self.targets.append(widget)
 
     def _apply(self, value):
-        self.value = float(value)
+        val = float(value)
+        self.value = val
+        if (self._last_applied is not None
+                and val not in (0.0, 1.0)
+                and abs(val - self._last_applied) < 1e-4):
+            return
+        self._last_applied = val
         for widget in list(self.targets):
             try:
-                widget.set_opacity(self.value)
+                widget.set_opacity(val)
             except Exception:
                 pass
 
@@ -1826,10 +2491,44 @@ class PopupOpacityAnimation:
         self._duration = max(0.001, float(duration_ms) / 1000.0)
         self._on_done = on_done
         self._started_at = self._clock()
+        self._tick_count = 0
+        self._last_applied = None
         self.running = True
+        self.driver = None
         self._apply(self._start_value)
-        self._source = GLib.timeout_add(16, self._tick)
+        # Drive the fade from the widget's frame clock so every display refresh gets
+        # its own opacity step. A GLib timer is only the fallback when no realized
+        # widget (or no frame clock) is available, e.g. headless tests.
+        widget = self._frame_clock_widget()
+        if widget is not None:
+            try:
+                self._tick_id = widget.add_tick_callback(self._on_frame_tick)
+                self._tick_widget = widget
+                self.driver = "frame-clock"
+            except Exception:
+                self._tick_id = None
+        if self.driver is None:
+            self._source = GLib.timeout_add(16, self._tick)
+            self.driver = "timer"
         return self
+
+    def _frame_clock_widget(self):
+        if self._clock is not time.monotonic:
+            return None
+        for widget in self.targets:
+            try:
+                if (hasattr(widget, "add_tick_callback") and hasattr(widget, "get_realized")
+                        and widget.get_realized() and widget.get_frame_clock() is not None):
+                    return widget
+            except Exception:
+                continue
+        return None
+
+    def _on_frame_tick(self, _widget, _frame_clock):
+        if self._tick():
+            return True
+        self._tick_id = None
+        return False
 
     def stop(self, apply_end=False):
         if self._source is not None:
@@ -1838,6 +2537,15 @@ class PopupOpacityAnimation:
             except Exception:
                 pass
             self._source = None
+        tick_id = getattr(self, "_tick_id", None)
+        if tick_id is not None:
+            widget = getattr(self, "_tick_widget", None)
+            try:
+                if widget is not None:
+                    widget.remove_tick_callback(tick_id)
+            except Exception:
+                pass
+            self._tick_id = None
         self.running = False
         if apply_end:
             self._apply(self._end_value)
@@ -1846,12 +2554,18 @@ class PopupOpacityAnimation:
         if not self.running:
             self._source = None
             return False
-        elapsed = self._clock() - self._started_at
+        now = self._clock()
+        elapsed = now - self._started_at
+        # Progress follows the real clock from the moment the fade starts, so a slow
+        # first paint never stretches the fade past its duration.
+        self._tick_count += 1
         t = elapsed / self._duration
         if t >= 1.0:
             self._apply(self._end_value)
             self.running = False
             self._source = None
+            if self._end_value >= 1.0:
+                panel_timing_log(getattr(self, "_panel_name", "panel"), "fade_done", ticks=self._tick_count, driver=self.driver)
             done = self._on_done
             self._on_done = None
             if done is not None:
@@ -1871,6 +2585,8 @@ def start_popup_open_animation(window, start_opacity=0.0):
     if dim is not None:
         targets.append(dim)
     if not popup_animation_enabled():
+        panel_name = getattr(window, "_panel_class", None) or window.get_title() or "panel"
+        panel_timing_log(panel_name, "first_visible_frame", driver="instant", duration_ms=0)
         for target in targets:
             try:
                 target.set_opacity(1.0)
@@ -1878,7 +2594,9 @@ def start_popup_open_animation(window, start_opacity=0.0):
                 pass
         return None
     anim = PopupOpacityAnimation(targets)
+    anim._panel_name = getattr(window, "_panel_class", None) or window.get_title() or "panel"
     window._popup_opacity_anim = anim
+    panel_timing_log(anim._panel_name, "first_visible_frame", driver="starting", duration_ms=POPUP_OPEN_ANIM_MS)
     anim.start(float(start_opacity), 1.0, POPUP_OPEN_ANIM_MS)
     return anim
 
@@ -2016,7 +2734,7 @@ class FloatingPopupPlacer:
     """
 
     def __init__(self, window, anchor, wm_class, gap=PANEL_CORNER_GAP,
-                 calendar_top_gap=4, on_guard=None, hypr_query=None,
+                 calendar_top_gap=PANEL_CORNER_GAP, on_guard=None, hypr_query=None,
                  hypr_dispatch=None, pid=None, early_size=None):
         self.window = window
         self.anchor = anchor
@@ -2051,6 +2769,9 @@ class FloatingPopupPlacer:
         self._first_idle_source = None
         self._initial_poll_source = None
         self._initial_poll_attempts = 0
+        self._slide_defer_count = 0
+        self._settle_source = None
+        self._last_reserved = None
         self._lock = threading.Lock()
         self._running = False
         self._pending = False
@@ -2062,12 +2783,17 @@ class FloatingPopupPlacer:
             anchor=anchor, wm_class=wm_class,
             hyprland=self._hyprland_available(),
         )
+        # All anchored floating panels create a placer once, when they open.
+        if (window is not None and self._hypr_query is hyprctl_json
+                and not getattr(window, "_cancelled", False)):
+            close_notification_center()
         # Register before the window is shown so the compositor places it on open.
         # Hyprland rules set border_size = 0, no_shadow, no_blur, so GTK opacity 0.0
         # hides both content and border completely until reveal.
         self._register_compositor_placement()
         if window is not None and self._hyprland_available():
             self._hidden_for_placement = True
+            panel_debug_log("hide-for-placement", wm_class=wm_class, where="placer-init")
             self._reveal_deadline = time.monotonic()
             try:
                 window.set_opacity(0.0)
@@ -2076,6 +2802,7 @@ class FloatingPopupPlacer:
                 pass
             GLib.timeout_add(250, self._safety_reveal)
         if window is not None:
+            panel_timing_log(wm_class, "window_built", anchor=anchor)
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
             if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -2135,6 +2862,8 @@ class FloatingPopupPlacer:
             return
         previous = self._last_alloc
         self._last_alloc = size
+        if previous is None:
+            panel_timing_log(self.wm_class, "mapped", anchor=self.anchor, size=size)
         popup_debug_log("placer", "signal", signal="size-allocate", wm_class=self.wm_class,
                         alloc=size, placed_once=self._placed_once)
         # The open handler already placed the first size. Later growth is re-anchored once.
@@ -2206,6 +2935,27 @@ class FloatingPopupPlacer:
         if not force and not self._placement_confirmed():
             return False
         self._hidden_for_placement = False
+        panel_debug_log("reveal", wm_class=self.wm_class, force=bool(force))
+        if getattr(self, "_compositor_placed", False):
+            try:
+                address = getattr(self, "_client_address", None)
+                if not address:
+                    client = find_popup_client(self._hypr_query(["clients"]), self.wm_class, pid=self._pid)
+                    if client and client.get("address"):
+                        address = client.get("address")
+                if address:
+                    sel = f"window = 'address:{address}'"
+                    expr = f"hl.dsp.window.tag({{ tag = '-demiarch-popup-hidden', {sel} }})"
+                    if self._hypr_dispatch is hyprctl_dispatch:
+                        # The tag only disables blur, so dropping it must not hold up the
+                        # GTK fade: run the real hyprctl call off the GTK thread.
+                        threading.Thread(
+                            target=self._hypr_dispatch, args=(expr,), daemon=True,
+                        ).start()
+                    else:
+                        self._hypr_dispatch(expr)
+            except Exception:
+                pass
         # Unmask the pre-mapped dim backdrop before starting the joint open fade (#691).
         callbacks = list(getattr(self, "_reveal_callbacks", []))
         self._reveal_callbacks = []
@@ -2225,7 +2975,75 @@ class FloatingPopupPlacer:
                     except Exception:
                         pass
         self._set_input_passthrough(False)
+        self._schedule_settle_check()
         return False
+
+    def _schedule_settle_check(self):
+        if (not self._active or self._user_dragged
+                or self._hypr_query is not hyprctl_json
+                or self._settle_source is not None):
+            return
+        def _run_settle():
+            self._settle_source = None
+            if self._active and not self._user_dragged:
+                threading.Thread(target=self.settle_check, daemon=True).start()
+            return False
+        self._settle_source = GLib.timeout_add(180, _run_settle)
+
+    def settle_check(self):
+        """Re-verify final logical position after fade/hyprfocus settle using fresh monitor geometry."""
+        if not self._active or self._user_dragged or self._hidden_for_placement:
+            return False
+        self._last_query_snapshot = None
+        clients = self._hypr_query(["clients"])
+        client = find_popup_client(clients, self.wm_class, pid=self._pid)
+        if client is None or not client.get("address"):
+            return False
+        monitors = self._hypr_query(["monitors"])
+        if not isinstance(monitors, list) or not monitors:
+            return False
+        target_mon = None
+        if self._target_monitor_name:
+            target_mon = next(
+                (m for m in monitors
+                 if isinstance(m, dict) and not m.get("disabled")
+                 and m.get("name") == self._target_monitor_name),
+                None,
+            )
+        at = client.get("at") or [0, 0]
+        cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
+        if target_mon is None:
+            target_mon = pick_monitor_for_cursor(monitors, (cx, cy))
+        if target_mon is None:
+            return False
+        target_mon = monitor_with_bar_reservation(target_mon)
+        border = self._get_border_size()
+        tol = scale_placement_tolerance(target_mon)
+        csize = client.get("size") or [0, 0]
+        w, h = int(round(float(csize[0]))), int(round(float(csize[1])))
+        if w <= 1 or h <= 1:
+            return False
+        tx, ty = compute_popup_position(
+            self.anchor, w, h, target_mon,
+            gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
+        )
+        dx, dy = abs(cx - tx), abs(cy - ty)
+        if dx <= tol and dy <= tol:
+            return False
+        if dx > PANEL_DRAG_THRESHOLD or dy > PANEL_DRAG_THRESHOLD:
+            return False
+        addr = str(client["address"])
+        sel = f"window = 'address:{addr}'"
+        move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._own_target = (int(tx), int(ty))
+        self._last_placed_pos = (int(tx), int(ty))
+        self._last_placed_size = (w, h)
+        self._last_reserved = tuple(target_mon.get("reserved") or (0, 0, 0, 0))
+        popup_debug_log(
+            "placer", "settle_move",
+            before_at=(cx, cy), target=(tx, ty), move_ok=move_ok,
+        )
+        return bool(move_ok)
 
     def add_reveal_callback(self, callback):
         """Run callback when this popup is revealed, or now if it is already visible."""
@@ -2243,6 +3061,10 @@ class FloatingPopupPlacer:
     def _safety_reveal(self):
         # 250 ms is only a safety net. Do not reveal while async content is still loading
         # or the window is not yet at its final clamped position, unless 2 s have passed.
+        panel_debug_log(
+            "safety-reveal", wm_class=self.wm_class,
+            active=self._active, hidden=self._hidden_for_placement,
+        )
         if not self._active or not self._hidden_for_placement:
             return False
         if self._content_ready and self._placement_confirmed():
@@ -2254,7 +3076,7 @@ class FloatingPopupPlacer:
         GLib.timeout_add(250, self._safety_reveal)
         return False
 
-    def _placement_confirmed(self):
+    def _placement_confirmed(self, client=None, monitors=None):
         if not self._content_ready or self.window is None:
             return False
         dim = getattr(self.window, "_popup_dim_window", None)
@@ -2262,12 +3084,16 @@ class FloatingPopupPlacer:
                 and hasattr(self.window, "get_mapped")
                 and self.window.get_mapped() and not dim.get_mapped()):
             return False
-        try:
-            client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
-        except Exception:
-            return False
+        if client is None:
+            try:
+                client = find_popup_client(self._hypr_query(['clients']), self.wm_class, pid=self._pid)
+            except Exception:
+                return False
         if client is None:
             return False
+        if client.get("address"):
+            # Remembered so reveal can drop the hidden tag without querying clients again.
+            self._client_address = client.get("address")
         at = client.get('at') or [0, 0]
         size = client.get('size') or [0, 0]
         cx, cy = int(round(float(at[0]))), int(round(float(at[1])))
@@ -2275,10 +3101,11 @@ class FloatingPopupPlacer:
         if w <= 1 or h <= 1:
             return False
         fitted = self._fitted_size
-        try:
-            monitors = self._hypr_query(['monitors'])
-        except Exception:
-            return False
+        if monitors is None:
+            try:
+                monitors = self._hypr_query(['monitors'])
+            except Exception:
+                return False
         if not isinstance(monitors, list):
             return False
         mon = None
@@ -2292,29 +3119,31 @@ class FloatingPopupPlacer:
             return False
         mon = monitor_with_bar_reservation(mon)
         border = self._get_border_size()
+        tol = scale_placement_tolerance(mon)
         _, (_wx, _wy, ww, wh) = monitor_logical_rect(mon)
         if fitted is not None:
             want_w = min(int(fitted[0]), max(1, ww - 2 * border))
             want_h = min(int(fitted[1]), max(1, wh - 2 * border))
-            if w + 2 < want_w or h + 2 < want_h:
+            if w + tol < want_w or h + tol < want_h:
                 return False
         tx, ty = compute_popup_position(
             self.anchor, w, h, mon,
             gap=self.gap, border=border, calendar_top_gap=self.calendar_top_gap,
         )
         _, (wx, wy, ww, wh) = monitor_logical_rect(mon)
+        edge_tol = max(1, tol - 1)
         inside = (
-            cx >= wx + border - 1 and cy >= wy + border - 1
-            and cx + w <= wx + ww - border + 1
-            and cy + h <= wy + wh - border + 1
+            cx >= wx + border - edge_tol and cy >= wy + border - edge_tol
+            and cx + w <= wx + ww - border + edge_tol
+            and cy + h <= wy + wh - border + edge_tol
         )
-        return inside and abs(cx - tx) <= 2 and abs(cy - ty) <= 2
+        return inside and abs(cx - tx) <= tol and abs(cy - ty) <= tol
 
     def stop(self):
         self._active = False
         self._reveal_callbacks = []
         self._reveal_window()
-        for attr in ("_resize_source", "_initial_poll_source"):
+        for attr in ("_resize_source", "_initial_poll_source", "_settle_source"):
             src = getattr(self, attr, None)
             if src is not None:
                 try:
@@ -2351,8 +3180,22 @@ class FloatingPopupPlacer:
                 self.place_once(poll=poll)
             except Exception as exc:  # noqa: BLE001 - placement is best effort
                 popup_debug_log("placer", "exception", error=repr(exc), trigger=self._last_trigger)
-            if self._hidden_for_placement and self._content_ready and self._placement_confirmed():
-                GLib.idle_add(self._reveal_window)
+            cached = getattr(self, "_last_query_snapshot", None)
+            c_client, c_monitors = cached if isinstance(cached, tuple) else (None, None)
+            if self._hidden_for_placement and self._content_ready:
+                if self._placement_confirmed(client=c_client, monitors=c_monitors):
+                    panel_timing_log(self.wm_class, "placed", anchor=self.anchor)
+                    GLib.idle_add(self._reveal_window, True)
+                elif (self._active and self._hypr_query is hyprctl_json
+                      and self._initial_poll_attempts < 20
+                      and self._initial_poll_source is None):
+                    self._initial_poll_attempts += 1
+                    def _retry_confirm():
+                        self._initial_poll_source = None
+                        if self._active and self._hidden_for_placement:
+                            self.schedule(initial=True)
+                        return False
+                    self._initial_poll_source = GLib.timeout_add(8, _retry_confirm)
             poll = False
             with self._lock:
                 if self._pending and self._active and not self._idle_after_drag():
@@ -2382,7 +3225,7 @@ class FloatingPopupPlacer:
                             poll=poll, attempts=used_attempt, trigger=self._last_trigger)
             if (poll and self._active and self._hidden_for_placement
                     and self._hypr_query is hyprctl_json
-                    and self._initial_poll_attempts < 12):
+                    and self._initial_poll_attempts < 20):
                 self._initial_poll_attempts += 1
                 def _retry_initial():
                     self._initial_poll_source = None
@@ -2390,13 +3233,14 @@ class FloatingPopupPlacer:
                         self.schedule(initial=True)
                     return False
                 if self._initial_poll_source is None:
-                    self._initial_poll_source = GLib.timeout_add(15, _retry_initial)
+                    self._initial_poll_source = GLib.timeout_add(8, _retry_initial)
             return False
 
         monitors = self._hypr_query(["monitors"])
         if not isinstance(monitors, list) or not monitors:
             popup_debug_log("placer", "skip", reason="no_monitors", trigger=self._last_trigger)
             return False
+        self._last_query_snapshot = (client, monitors)
 
         cursor = self._launch_cursor
         target_mon = None
@@ -2422,6 +3266,12 @@ class FloatingPopupPlacer:
         raw_reserved = list(target_mon.get("reserved") or (0, 0, 0, 0))
         _, _, _, auto_hide = bar_settings()
         target_mon = monitor_with_bar_reservation(target_mon)
+        reserved_key = tuple(target_mon.get("reserved") or (0, 0, 0, 0))
+        if self._last_reserved is not None and reserved_key != self._last_reserved and not self._user_dragged:
+            self._last_placed_pos = None
+            self._last_placed_size = None
+            self._own_target = None
+        self._last_reserved = reserved_key
         logical_rect, work_area = monitor_logical_rect(target_mon)
         wx, wy, ww, wh = work_area
 
@@ -2443,6 +3293,7 @@ class FloatingPopupPlacer:
         # the user has dragged it away from that corner or from a centred resize of it.
         # Consider both _early_size (what window.open resized to) and _seen_size (GTK's
         # first size-allocate), and never mark an unplaced or off-screen popup as dragged.
+        was_placed_once = self._placed_once
         initial_candidates = []
         if (self._last_placed_pos is None and self._seen_size is not None
                 and not self._user_dragged and w > 1 and h > 1):
@@ -2621,11 +3472,36 @@ class FloatingPopupPlacer:
             )
             return resized
 
+        tol = scale_placement_tolerance(target_mon)
+        if (self._compositor_placed and not was_placed_once and not resized
+                and abs(tx - cx) <= tol and 0 < abs(ty - cy) <= 8
+                and self._slide_defer_count < 8):
+            self._slide_defer_count += 1
+            self._placed_once = False
+            self._last_placed_pos = None
+            self._last_placed_size = None
+            popup_debug_log(
+                "placer", "defer_slide",
+                trigger=self._last_trigger, attempt=self._slide_defer_count,
+                before_at=(cx, cy), target=(tx, ty),
+            )
+            if (self._active and self._hidden_for_placement
+                    and self._hypr_query is hyprctl_json
+                    and self._initial_poll_source is None):
+                def _retry_slide():
+                    self._initial_poll_source = None
+                    if self._active:
+                        self.schedule(initial=True)
+                    return False
+                self._initial_poll_source = GLib.timeout_add(8, _retry_slide)
+            return False
+
         if callable(self._on_guard):
             self._on_guard()
         addr = str(client["address"])
         sel = f"window = 'address:{addr}'"
         move_ok = self._hypr_dispatch(f"hl.dsp.window.move({{ x = {tx}, y = {ty}, {sel} }})")
+        self._last_query_snapshot = None
         self._own_target = (int(tx), int(ty))
         self._own_dispatch_at = time.monotonic()
         self._placed_once = True
@@ -2655,14 +3531,18 @@ class FloatingPopupPlacer:
         return True
 
 
-def panel_window_class(anchor):
-    """WM class / Wayland app id of a corner popup opened at anchor (#536).
+def panel_window_class(anchor, allow_center=False):
+    """WM class / Wayland app id of a bar/corner popup opened at anchor (#536).
 
-    rules.lua matches "org.demiarch.panel.<anchor>" to float, pin and place the popup in
-    that corner, and demiarch-bar keeps every org.demiarch.panel* class out of the taskbar.
+    rules.lua matches "^org[.]demiarch[.]panel([.][a-z0-9_-]+)?$" in one shared rule to
+    float, pin, blur, and size every panel; demiarch-bar keeps every org.demiarch.panel*
+    class out of the taskbar. Accepts aliases such as "bottom-center" (-> "south") and
+    "calendar" (-> "org.demiarch.panel.calendar").
     """
-    anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
-    return f"{PANEL_CLASS}.{anchor}"
+    norm = normalize_panel_anchor(anchor, default="southeast")
+    if norm == "center" and not allow_center:
+        norm = "southeast"
+    return f"{PANEL_CLASS}.{norm}"
 
 
 def set_window_class(wm_class):
@@ -2672,23 +3552,41 @@ def set_window_class(wm_class):
 
 
 class CornerPanelWindow(Gtk.Window):
-    """A bar popup opened as a normal floating window in a screen corner (#536).
+    """Shared floating Hyprland-window panel for bar, tray and corner popups (#536).
 
-    Opened with --anchor from a bar button. The window class is org.demiarch.panel.<anchor>,
-    so the Hyprland rules in rules.lua float and pin it, place it in that corner and leave it
-    at its own size. It is an ordinary window afterwards, so it can be dragged, and it gets
-    Hyprland's own border, rounding, shadow and wobble instead of a CSS border.
-    It closes when it loses focus or on Esc. Call set_hold_open(True) while a step needs
-    typing so a stray focus change does not discard what was entered.
+    Every unified panel opens as an ordinary floating window with class
+    'org.demiarch.panel.<anchor>', matched by the single 'bar-corner-panel' rule in
+    'rules.lua' (float, pin, blur enabled, GTK-drawn border, no wobble). Placement runs
+    in logical pixels across all scales (1.0, 1.25, 1.5, 2.0) via FloatingPopupPlacer.
+
+    Closes on Escape, focus-out, click outside (_PanelBackdrop), or cursor leave after
+    the pointer has entered (when close_on_leave=True). Call set_hold_open(True) while
+    the user is typing so focus/pointer changes do not dismiss the panel.
+
+    Reuse (e.g. local assistant anchored bottom-center):
+
+        win = dg.CornerPanelWindow(
+            "Assistant", width=460, height=560,
+            anchor="bottom-center",  # normalized to "south" -> org.demiarch.panel.south
+            app_id="assistant",
+            show_header=True,        # False for headerless cards like Calendar
+            close_on_leave=False,    # optional: keep open while cursor leaves during chat
+        )
     """
 
     _available_height = None
 
     def __init__(self, title, width=420, height=560, subtitle=None,
-                 anchor="southeast", app_id="panel"):
+                 anchor="southeast", app_id="panel", show_header=True,
+                 close_on_leave=True, header_in_content=False):
         super().__init__(title=title)
         self.hold_open = False
-        self.anchor = anchor if anchor in ANCHORS and anchor != "center" else "southeast"
+        self.close_on_leave = bool(close_on_leave)
+        self._pointer_inside = False
+        self._pointer_entered = False
+        self._leave_close_source = None
+        norm = normalize_panel_anchor(anchor, default="southeast")
+        self.anchor = "southeast" if norm == "center" else norm
         self.app_id = app_id
         self.window_class = panel_window_class(self.anchor)
         # Before the window is realized, so Hyprland sees this class when it maps.
@@ -2715,17 +3613,25 @@ class CornerPanelWindow(Gtk.Window):
         self._placement_guard_until = 0.0
         self._backdrop = None
 
-        header = Gtk.HeaderBar(title=title, show_close_button=True)
-        if subtitle:
-            header.set_subtitle(subtitle)
-        self.set_titlebar(header)
-        self.header = header
+        if show_header:
+            header = Gtk.HeaderBar(title=title, show_close_button=True)
+            if subtitle:
+                header.set_subtitle(subtitle)
+            if not header_in_content:
+                self.set_titlebar(header)
+            self.header = header
+        else:
+            self.header = None
 
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         style(frame, "demiarch-panel-frame", self.anchor)
         self.add(frame)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         frame.pack_start(root, True, True, 0)
+        # Undecorated panels do not draw a titlebar; optionally show the header inside the frame.
+        if header_in_content and self.header is not None:
+            frame.pack_start(self.header, False, False, 0)
+            frame.reorder_child(self.header, 0)
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.content.set_border_width(12)
         root.pack_start(self.content, True, True, 0)
@@ -2742,6 +3648,12 @@ class CornerPanelWindow(Gtk.Window):
         self._close_fading = False
         self.connect("key-press-event", self.on_key_press)
         install_window_scroll_guards(self)
+        self.connect("realize", self._panel_debug_realize)
+        self.connect("map-event", self._panel_debug_map)
+        self.connect("unmap", self._panel_debug_unmap)
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.connect("enter-notify-event", self._on_pointer_enter)
+        self.connect("leave-notify-event", self._on_pointer_leave)
         self.connect("focus-out-event", self._on_focus_out)
         self.connect("check-resize", self._on_check_resize)
         self._cancelled = False
@@ -2770,6 +3682,16 @@ class CornerPanelWindow(Gtk.Window):
         self._place()
         # Notifications in the same corner move clear of this panel while it is open (#384).
         track_panel_clearance(self, lambda: self.anchor, offset=self._clearance_offset)
+
+    def _panel_debug_realize(self, *_):
+        panel_debug_log("realize", app_id=self.app_id, wm_class=self.window_class)
+
+    def _panel_debug_map(self, *_):
+        panel_debug_log("map", app_id=self.app_id, wm_class=self.window_class)
+        return False
+
+    def _panel_debug_unmap(self, *_):
+        panel_debug_log("unmap", app_id=self.app_id, wm_class=self.window_class)
 
     def _still_owns_panel(self):
         if getattr(self, "_cancelled", False):
@@ -2816,12 +3738,7 @@ class CornerPanelWindow(Gtk.Window):
             titlebar.show_all()
 
     def _scrolled_windows(self, widget, found):
-        if isinstance(widget, Gtk.ScrolledWindow):
-            found.append(widget)
-        if isinstance(widget, Gtk.Container):
-            for child in widget.get_children():
-                self._scrolled_windows(child, found)
-        return found
+        return _scrolled_windows_in(widget, found)
 
     def available_height(self):
         """Usable work-area height minus corner gaps and the window border.
@@ -3022,6 +3939,8 @@ class CornerPanelWindow(Gtk.Window):
         """Keep the panel open while a typing step is showing."""
         self.hold_open = bool(hold)
         if self.hold_open:
+            if hasattr(self, "_cancel_leave_close"):
+                self._cancel_leave_close()
             if self._backdrop is not None:
                 self._backdrop.hide()
             return
@@ -3114,6 +4033,7 @@ class CornerPanelWindow(Gtk.Window):
         hidden = False
         if placer is not None and placer._hyprland_available() and not self.get_mapped():
             placer._hidden_for_placement = True
+            panel_debug_log("hide-for-placement", wm_class=self.window_class, where="show")
             placer._reveal_deadline = time.monotonic()
             self.set_opacity(0.0)
             placer._set_input_passthrough(True)
@@ -3162,6 +4082,52 @@ class CornerPanelWindow(Gtk.Window):
         if self.hold_open:
             return
         self.close()
+
+    def _cancel_leave_close(self):
+        src = getattr(self, "_leave_close_source", None)
+        if src is not None:
+            try:
+                GLib.source_remove(src)
+            except Exception:
+                pass
+            self._leave_close_source = None
+
+    def _on_pointer_enter(self, _widget, event):
+        detail = getattr(event, "detail", None)
+        if detail == Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = True
+        self._pointer_entered = True
+        self._cancel_leave_close()
+        return False
+
+    def _on_pointer_leave(self, _widget, event):
+        detail = getattr(event, "detail", None)
+        if detail == Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = False
+        if not self.close_on_leave or not self._pointer_entered or self.hold_open:
+            return False
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        self._cancel_leave_close()
+        self._leave_close_source = GLib.timeout_add(
+            PANEL_LEAVE_CLOSE_MS, self._close_if_pointer_left
+        )
+        return False
+
+    def _close_if_pointer_left(self):
+        self._leave_close_source = None
+        if not self.close_on_leave or self.hold_open or self._pointer_inside:
+            return False
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.get_mapped():
+            return False
+        popup_debug_log("panel", "pointer_leave_close", app_id=self.app_id)
+        record_panel_focus_close(self.app_id)
+        self.close()
+        return False
 
     def _on_focus_out(self, *_):
         if self.hold_open:
@@ -3239,6 +4205,7 @@ class CornerPanelWindow(Gtk.Window):
         return True
 
     def _on_destroy(self, *_):
+        self._cancel_leave_close()
         anim = getattr(self, "_popup_opacity_anim", None)
         if anim is not None:
             anim.stop()
@@ -3519,11 +4486,22 @@ def install_scroll_guard(scroll):
 
 
 def _scrolled_windows_in(widget, found):
-    if isinstance(widget, Gtk.ScrolledWindow):
-        found.append(widget)
-    if isinstance(widget, Gtk.Container):
-        for child in widget.get_children():
-            _scrolled_windows_in(child, found)
+    seen = set()
+    stack = [widget]
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        key = id(current)
+        if key in seen:
+            continue
+        seen.add(key)
+        if isinstance(current, Gtk.ScrolledWindow):
+            found.append(current)
+        if isinstance(current, Gtk.Container):
+            for child in reversed(current.get_children()):
+                if child is not None and id(child) not in seen:
+                    stack.append(child)
     return found
 
 
@@ -3568,9 +4546,25 @@ def install_window_scroll_guards(window):
         return False
 
     def on_map(_widget, *_args):
-        if not window._demiarch_destroyed:
-            for scroll in _scrolled_windows_in(window, []):
-                install_scroll_guard(scroll)
+        # Defer the scroll-guard walk and run it once per map. A map that arrives
+        # while that work is queued or running does not queue it again.
+        if window._demiarch_destroyed:
+            return False
+        panel_debug_log("map-handler", window=type(window).__name__, handler="scroll-guards")
+        if getattr(window, "_demiarch_scroll_map_pending", False):
+            return False
+        window._demiarch_scroll_map_pending = True
+
+        def _deferred_scroll_guards():
+            try:
+                if not window._demiarch_destroyed:
+                    for scroll in _scrolled_windows_in(window, []):
+                        install_scroll_guard(scroll)
+            finally:
+                window._demiarch_scroll_map_pending = False
+            return False
+
+        GLib.idle_add(_deferred_scroll_guards)
         return False
 
     def on_destroy(_widget):

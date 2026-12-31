@@ -17,7 +17,7 @@ button) moves it there, together with the rest of the selection when it is selec
 The library actions go through wallpaper-manager.sh (list, toggle, apply, next, thumb), so the
 command line and the window behave the same.
 
-#574: a Color Scheme dropdown picks the matugen color scheme (Fruit Salad by default). Choosing
+#574: a Color Scheme dropdown picks the matugen color scheme (Expressive by default). Choosing
 one runs wallpaper.sh scheme NAME, which saves it and re-themes the active wallpaper.
 
   wallpaper-manager.py [DIR]          the gallery window
@@ -46,7 +46,7 @@ COLOR_SCHEMES = (
     ("scheme-neutral", "Neutral"),
     ("scheme-monochrome", "Monochrome"),
 )
-DEFAULT_COLOR_SCHEME = "scheme-fruit-salad"
+DEFAULT_COLOR_SCHEME = "scheme-expressive"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv")
 CARD_W, CARD_H = 300, 170
@@ -345,6 +345,10 @@ class Gallery:
         scheme_label.set_mnemonic_widget(self.scheme_combo)
         self.scheme_combo.connect("changed", self.on_color_scheme)
         scheme_bar.pack_start(self.scheme_combo, False, False, 0)
+        self.scheme_modified, self.scheme_reset = self.dg.modified_controls(
+            Gtk, False, "Reset Color Scheme to default (Expressive)", self.on_reset_color_scheme)
+        scheme_bar.pack_start(self.scheme_modified, False, False, 0)
+        scheme_bar.pack_start(self.scheme_reset, False, False, 0)
         self.win.content.pack_start(scheme_bar, False, False, 0)
         self.scheme_bar = scheme_bar
         # Search (#458): filters the cards in the current folder by name.
@@ -409,6 +413,8 @@ class Gallery:
         self._scheme_sync = True
         self.scheme_combo.set_active_id(self.color_scheme)
         self._scheme_sync = False
+        self.dg.sync_modified_controls((self.scheme_modified, self.scheme_reset),
+                                       self.color_scheme != DEFAULT_COLOR_SCHEME)
 
     def sync_mode_buttons(self):
         self._mode_sync = True
@@ -1251,6 +1257,15 @@ class Gallery:
             self._scheme_pending = name
             return
         self.apply_color_scheme(name)
+
+    def on_reset_color_scheme(self, _button=None):
+        if self._destroyed:
+            return
+        if self.busy:
+            self._scheme_pending = DEFAULT_COLOR_SCHEME
+            return
+        if self.color_scheme != DEFAULT_COLOR_SCHEME:
+            self.apply_color_scheme(DEFAULT_COLOR_SCHEME)
 
     def apply_color_scheme(self, name):
         label = dict(COLOR_SCHEMES).get(name, name)

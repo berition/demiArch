@@ -45,14 +45,20 @@ usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { 
 retheme() {
   local user home script uid runtime='' dir inst newest='' rc=0
   local limit=${DEMIARCH_RETHEME_TIMEOUT:-30}
-  local -a session=() cmd=()
+  local -a session=() cmd=() migration=()
   user=$(state_get DEMIARCH_USER 2>/dev/null || true)
   [[ -n $user ]] || return 0
   home=$(config_home "$user" 2>/dev/null) || return 0
   script=$home/.config/hypr/wallpaper.sh
   [[ -x $script ]] || return 0
   log "Colors"
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would run matugen again on the current wallpaper"; return 0; fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    if [[ ! -e $home/.local/state/demiarch/color-scheme-expressive-migrated && ! -L $home/.local/state/demiarch/color-scheme-expressive-migrated ]]; then
+      echo "would switch the color scheme to scheme-expressive once"
+    fi
+    echo "would run matugen again on the current wallpaper"
+    return 0
+  fi
 
   uid=$(id -u "$user" 2>/dev/null) || uid=''
   # Where the per-user runtime directories live (tests point this at a fake one).
@@ -96,6 +102,19 @@ retheme() {
   else
     cmd=(env "${session[@]}" "$script" theme)
   fi
+  # One-time switch to Expressive during demiarch update / rebuild. Use the new toolbox copy
+  # as the account, then regenerate and reload once below, as changing the scheme in Settings does.
+  local migrate_script=$DEMIARCH_ROOT/desktops/shared/hypr/wallpaper.sh migration_rc=0
+  if [[ -f $migrate_script ]]; then
+    migration=("${cmd[@]:0:${#cmd[@]}-2}" bash "$migrate_script" migrate-color-scheme deferred)
+    if command -v timeout >/dev/null 2>&1; then
+      timeout --kill-after=5 "$limit" "${migration[@]}" || migration_rc=$?
+    else
+      "${migration[@]}" || migration_rc=$?
+    fi
+    (( migration_rc == 0 )) || warn "the color scheme was not switched to Expressive"
+  fi
+
   if command -v timeout >/dev/null 2>&1; then
     timeout --kill-after=5 "$limit" "${cmd[@]}" || rc=$?
   else

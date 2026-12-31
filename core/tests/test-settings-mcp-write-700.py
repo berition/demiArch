@@ -457,6 +457,162 @@ def main():
         check("undo succeeds once the recorded value is present",
               restored.get("new_value") == bar_before, restored)
 
+    # Cursor trails (#568): writes keep the full configuration for undo.
+    writer = adapters.Writer()
+    trail_path = os.path.join(home, ".config", "demiarch", "cursor-trails.json")
+    trail_keys = [
+        "cursor/trails-enabled", "cursor/trails-preset", "cursor/trails-size",
+        "cursor/trails-amount", "cursor/trails-fade",
+    ]
+
+    def trail_saved():
+        if not os.path.exists(trail_path):
+            return None
+        with open(trail_path, "rb") as fh:
+            return fh.read()
+
+    def trail_values():
+        return [writer.current(writer.registry.resolve(key)) for key in trail_keys]
+
+    def trail_audit():
+        with open(log, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    check("cursor trails MCP reads defaults without writing",
+          trail_values() == [False, "builtin:ribbon", 9, 360, 330] and trail_saved() is None,
+          trail_values())
+    search = writer.registry.search
+    found = {entry["id"] for entry in search.search(writer.registry.index, "cursor trail")}
+    check("cursor trail controls are in settings search", set(trail_keys) <= found, found)
+
+    # Run first in a separate process so a lock conflict fails instead of hanging the suite.
+    with tempfile.TemporaryDirectory(prefix="demiarch-mcp-trails-") as trail_home:
+        code = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); "
+            "import settings_adapters as a; w = a.Writer(); "
+            "r = w.set_setting('cursor/trails-enabled', True); "
+            "e = w.registry.resolve('cursor/trails-enabled'); "
+            "enabled = w.current(e); "
+            "u = w.undo(r['write_id']) if 'write_id' in r else {}; "
+            "print(json.dumps([r, enabled, u, w.current(e)]))"
+        )
+        try:
+            child = subprocess.run(
+                [sys.executable, "-B", "-c", code, HYPR], env=isolated_env(trail_home),
+                capture_output=True, text=True, timeout=20)
+            values = json.loads(child.stdout) if child.returncode == 0 else child.stderr
+            ok = (isinstance(values, list) and "error" not in values[0]
+                  and values[1] is True and "undone" in values[2] and values[3] is False)
+        except (subprocess.TimeoutExpired, ValueError) as err:
+            ok, values = False, repr(err)
+        check("MCP write enabling cursor trails and its undo complete within a timeout", ok, values)
+
+    preview_result = writer.set_setting("cursor/trails-enabled", True, preview=True)
+    check("cursor trails MCP preview does not write settings",
+          preview_result.get("preview") is True and trail_saved() is None, preview_result)
+    invalid = [
+        writer.set_setting("cursor/trails-enabled", "yes"),
+        writer.set_setting("cursor/trails-size", 33),
+        writer.set_setting("cursor/trails-size", True),
+        writer.set_setting("cursor/trails-preset", "missing"),
+        writer.set_setting("cursor/trails-preset", "--json"),
+        writer.set_setting("cursor/trails-fade", 50),
+    ]
+    check("cursor trails MCP rejects invalid values without writing",
+          all("error" in result for result in invalid) and trail_saved() is None, invalid)
+
+    initial = writer.set_setting("cursor/trails-enabled", True)
+    initial_saved = trail_saved()
+    initial_undo = writer.undo(initial.get("write_id")) if initial.get("write_id") else {}
+    check("undoing the first cursor trail change removes the created settings file",
+          initial_saved is not None and "error" not in initial_undo and trail_saved() is None,
+          (initial, initial_undo))
+
+    for key, value in (
+        ("cursor/trails-size", 12),
+        ("cursor/trails-amount", 240),
+        ("cursor/trails-fade", 800),
+    ):
+        result = writer.set_setting(key, value)
+        check(f"cursor trails MCP writes {key}", "error" not in result
+              and writer.current(writer.registry.resolve(key)) == value, result)
+    before_preset = trail_saved()
+    changed = writer.set_setting("cursor/trails-preset", "builtin:particles")
+    after_preset = json.loads(trail_saved())
+    logged = [r for r in trail_audit() if r.get("write_id") == changed.get("write_id")
+              and r.get("result") == "applied"]
+    check("cursor trails MCP changes preset and logs the full previous configuration",
+          after_preset["preset"] == "builtin:particles"
+          and "amount" not in after_preset["overrides"]
+          and bool(logged) and logged[-1].get("old_config", {}).get("settings") == json.loads(before_preset),
+          (changed, after_preset, logged))
+    undone = adapters.Writer().undo(changed.get("write_id"))
+    check("undoing a cursor trail preset restores the full previous configuration",
+          "error" not in undone and trail_saved() == before_preset
+          and writer.current(writer.registry.resolve("cursor/trails-preset")) == "builtin:ribbon",
+          (undone, trail_saved()))
+
+    changed = writer.set_setting("cursor/trails-preset", "builtin:tether")
+    ct = adapters.trails_module()
+    ct.change_settings(ct.parser().parse_args(["config", "amount", "300"]))
+    external = trail_saved()
+    refused = writer.undo(changed.get("write_id"))
+    check("cursor trails undo refuses to overwrite later external changes",
+          "error" in refused and trail_saved() == external, refused)
+
+    size_write = writer.set_setting("cursor/trails-size", 7)
+    preset_write = writer.set_setting("cursor/trails-preset", "builtin:ribbon")
+    refused = writer.undo(size_write.get("write_id"))
+    check("cursor trails undo requires later related changes to be undone first",
+          "error" in refused and "later change" in refused["error"], refused)
+    writer.undo(preset_write.get("write_id"))
+    writer.undo(size_write.get("write_id"))
+
+    try:
+        import mcp as trails_mcp
+    except ImportError:
+        print("skip python-mcp not found; cursor trails MCP stdio checks skipped")
+    else:
+        loader = importlib.machinery.SourceFileLoader(
+            "read_trails_test", os.path.join(ROOT, "core", "tests", "test-settings-mcp-700.py"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.abspath(trails_mcp.__file__))) + (
+            os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        readonly = module.Client(env)
+        try:
+            readonly.initialize()
+            before = trail_saved()
+            audit_before = trail_audit()
+            value = readonly.call("get_setting", {"key": "cursor/trails-preset"})
+            readonly.send({"jsonrpc": "2.0", "id": readonly.next_id, "method": "tools/call",
+                           "params": {"name": "set_setting",
+                                      "arguments": {"key": "cursor/trails-enabled", "value": True}}})
+            reply = readonly.recv()
+            check("default MCP server reads cursor trails and refuses to write them",
+                  value.get("value") == json.loads(before)["preset"]
+                  and ("error" in reply or reply.get("result", {}).get("isError") is True)
+                  and trail_saved() == before and trail_audit() == audit_before,
+                  (value, reply))
+        finally:
+            readonly.close()
+        writable = module.Client(env, "--allow-writes")
+        try:
+            writable.initialize()
+            ct.change_settings(ct.parser().parse_args(["config", "amount", "300"]))
+            before = trail_saved()
+            changed = writable.call("set_setting", {"key": "cursor/trails-preset",
+                                                    "value": "builtin:particles"})
+            after = trail_saved()
+            restored = writable.call("undo", {"write_id": changed.get("write_id", "missing")})
+            check("MCP with --allow-writes changes cursor trails and fully undoes the preset",
+                  "error" not in changed and after != before and "error" not in restored
+                  and trail_saved() == before, (changed, restored))
+        finally:
+            writable.close()
+
     print(f"Passed: {passed}, Failed: {failed}")
     return 1 if failed else 0
 

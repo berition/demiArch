@@ -6,7 +6,8 @@
 #   ly-settings.sh status              every setting, one "key = value" line each
 #   ly-settings.sh get KEY             one value
 #   ly-settings.sh set KEY VALUE       change one setting
-#   ly-settings.sh preset NAME         purple-gradient (the default), solid-purple, colormix, none
+#   ly-settings.sh apply KEY=VALUE ... change several settings in one save
+#   ly-settings.sh preset NAME         purple-gradient, solid-purple (the default), colormix, none
 #   ly-settings.sh presets             the preset names
 #   ly-settings.sh reset               back to the demiArch defaults
 #   ly-settings.sh keys                the settings that can be changed
@@ -17,7 +18,8 @@
 #   --config PATH                      the ly config (default: $LY_CONFIG, else /etc/ly/config.ini)
 #
 # /etc/ly/config.ini belongs to root: when it is not writable, a change says to run it with
-# sudo and exits 3. The window asks for the password inline instead.
+# sudo and exits 3. The window keeps changes pending until Apply, which becomes an inline
+# password prompt; Discard restores the saved settings.
 set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")

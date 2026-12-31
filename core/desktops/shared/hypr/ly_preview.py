@@ -131,6 +131,7 @@ DEFAULTS = {
     "gameoflife_entropy_interval": "10",
     "gameoflife_frame_delay": "6",
     "gameoflife_initial_density": "0.4",
+    "start_cmd": "null",
 }
 
 # A fixed clock and account make every exported frame reproducible.
@@ -172,16 +173,21 @@ VT_PALETTE = (
 )
 
 
-def rgb_of(color, foreground=False):
-    """Map a ly/termbox2 color value to RGB using the Linux VT default 16-color palette."""
+def rgb_of(color, foreground=False, palette=None):
+    """Map a ly/termbox2 color value to RGB using the Linux VT default 16-color palette.
+
+    palette, when given, is the palette of the console after demiarch-startup.sh (#140).
+    """
+    if palette is None:
+        palette = VT_PALETTE
     if color & HI_BLACK:
-        return VT_PALETTE[0]
+        return palette[0]
     rgb = color & 0x00FFFFFF
     if rgb == 0:
         if not foreground:
-            return VT_PALETTE[0]
+            return palette[0]
         bright = bool(color & (BOLD | BRIGHT)) and not bool(color & DIM)
-        return VT_PALETTE[15 if bright else 7]
+        return palette[15 if bright else 7]
     r = (rgb >> 16) & 255
     g = (rgb >> 8) & 255
     b = rgb & 255
@@ -201,10 +207,39 @@ def rgb_of(color, foreground=False):
             bright = True
         if color & DIM:
             bright = False
-        return VT_PALETTE[hue + (8 if bright else 0)]
+        return palette[hue + (8 if bright else 0)]
     # drivers/tty/vt/vt.c: rgb_background() ("For backgrounds, err on the dark side.")
     hue = (4 if (r & 0x80) else 0) | (2 if (g & 0x80) else 0) | (1 if (b & 0x80) else 0)
-    return VT_PALETTE[hue]
+    return palette[hue]
+
+
+STARTUP_SCRIPT = "demiarch-startup.sh"
+
+
+def console_palette(settings):
+    """The Linux VT palette ly draws with, or None for the default palette.
+
+    With animation = none, ly clears the screen to the terminal default. When start_cmd is
+    demiArch's startup script, that script recolors palette entry 0, and the entry the
+    configured bg maps to, with the bg color, on ly's own virtual console.
+    """
+    start = str(settings.get("start_cmd") or "")
+    if STARTUP_SCRIPT not in start or str(settings.get("animation")) != "none":
+        return None
+    try:
+        bg = parse_color(settings.get("bg", "0x00000000"))
+    except ValueError:
+        return None
+    rgb = bg & 0x00FFFFFF
+    if rgb == 0 or bg & HI_BLACK:
+        return None
+    r, g, b = (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255
+    slot = (4 if r >= 128 else 0) | (2 if g >= 128 else 0) | (1 if b >= 128 else 0)
+    palette = list(VT_PALETTE)
+    exact = (r, g, b)
+    palette[0] = exact
+    palette[slot] = exact
+    return tuple(palette)
 
 
 def _num(value):
@@ -298,6 +333,7 @@ class LyPreview:
         self.bg = self.colors["bg"]
         self.fg = self.colors["fg"]
         self.animate = True
+        self.palette_override = console_palette(self.settings)
         # TerminalBuffer.clearScreen() calls tb_clear() with default terminal attrs (black bg),
         # so when animation == "none", cells outside widgets stay terminal black.
         self.background = [self._screen_blank()] * (self.cols * self.rows)
@@ -955,9 +991,9 @@ class LyPreview:
                 x = 0
                 while x < self.cols:
                     cell = grid[y * self.cols + x]
-                    _, b = _cell_colors(cell)
+                    _, b = _cell_colors(cell, self.palette_override)
                     end = x + 1
-                    while end < self.cols and _cell_colors(grid[y * self.cols + end])[1] == b:
+                    while end < self.cols and _cell_colors(grid[y * self.cols + end], self.palette_override)[1] == b:
                         end += 1
                     rows_bg.setdefault(b, []).append((x, y, end))
                     x = end
@@ -987,7 +1023,7 @@ class LyPreview:
                         if not flags & UNDERLINE:
                             continue
                     flags = _style(cell)
-                    f, _ = _cell_colors(cell)
+                    f, _ = _cell_colors(cell, self.palette_override)
                     if f != current_color:
                         cr.set_source_rgb(*_unit(f))
                         current_color = f
@@ -1067,14 +1103,14 @@ def _style(cell):
     return cell[1] & 0xFF000000
 
 
-def _cell_colors(cell):
-    key = (cell[1], cell[2])
+def _cell_colors(cell, palette=None):
+    key = (cell[1], cell[2], palette)
     cached = _COLOR_CACHE.get(key)
     if cached is not None:
         return cached
-    fg, bg = key
-    f = rgb_of(fg, foreground=True)
-    b = rgb_of(bg, foreground=False)
+    fg, bg = cell[1], cell[2]
+    f = rgb_of(fg, foreground=True, palette=palette)
+    b = rgb_of(bg, foreground=False, palette=palette)
     if (fg ^ bg) & REVERSE:
         f, b = b, f
     if len(_COLOR_CACHE) > 4096:

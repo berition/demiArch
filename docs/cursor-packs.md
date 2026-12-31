@@ -540,8 +540,44 @@ game draws itself.
 ## Cursor trails
 
 Cursor trails are an optional effect that follows the pointer. They are off by default
-and do not change your pointer itself. This version lets you look at presets and check
-your own. It does not draw trails on the screen or turn them on.
+and do not change your pointer itself. All trails can appear on every monitor
+and let clicks pass through to the windows below. The default is a ribbon.
+
+### Use the Cursor settings page
+
+1. Open **Settings → Input → Cursor** and scroll to **Cursor trails**.
+2. Choose a **Cursor trail preset**. Your own presets appear in the same list.
+3. Move the sliders to change the size, the number of particles or the length of the
+   trail, and how long it takes to fade.
+4. Check the preview at the bottom of the card. Turn on **Use cursor trails** to see
+   the trail behind your pointer.
+
+Choices save automatically. The preview works even while trails are off. If trails
+are on but paused, the card explains why. Changes made with the commands below also
+appear on this page.
+
+When your trail settings differ from the defaults, including when trails are turned
+on, the card shows **Modified**. Press **Reset** to restore the default ribbon and
+turn trails off.
+
+To turn trails on and off from a terminal, run:
+
+```bash
+demiarch cursor-trails on
+demiarch cursor-trails status
+demiarch cursor-trails off
+```
+
+To choose another trail, run one of these commands:
+
+```bash
+demiarch cursor-trails set particles
+demiarch cursor-trails set ribbon
+demiarch cursor-trails set tether
+```
+
+Once enabled, trails also start when you log in. Changes to the preset, settings and
+desktop colors apply immediately.
 
 ### Look at the built-in trails
 
@@ -555,8 +591,10 @@ demiarch cursor-trails preview ribbon
 ```
 
 - `particles` leaves small fading dots or shapes behind the pointer.
-- `ribbon` leaves a thin line that fades.
-- `tether` pulls a short chain of points behind the pointer.
+- `ribbon` leaves a smooth line that narrows and fades toward its end. The built-in
+  `ribbon` is 9 pixels wide at the pointer, up to 360 pixels long, and fades after
+  330 milliseconds.
+- `tether` draws a springy line from the pointer to points that follow behind it.
 
 `preview` prints a short description of a sample movement. Add `--json` to any of these
 commands to get the same information in JSON format. These commands only read files.
@@ -565,7 +603,93 @@ The ID of a preset is its file name without `.json`. If a built-in preset and on
 yours have the same ID, use `builtin:particles` or `user:particles`. Plain
 `particles` works only when there is one preset with that ID.
 
+### Save your cursor trail choices
+
+Choose a preset and adjust it:
+
+```bash
+demiarch cursor-trails set particles
+demiarch cursor-trails config size 5
+demiarch cursor-trails config amount 10
+demiarch cursor-trails config fade 700
+demiarch cursor-trails status
+```
+
+Choosing a preset does not enable trails. Use `demiarch cursor-trails on` to start
+trails, or `demiarch cursor-trails off` to stop them.
+
+Add `--dry-run` to any command that changes settings or presets to see what it would do
+without saving anything:
+
+```bash
+demiarch cursor-trails set tether --dry-run
+```
+
+The result also says whether the background process would need to start or stop
+(`daemon=start`, `daemon=stop` or `daemon=none`). A dry run never starts or stops it.
+
+| Command | What it does |
+| --- | --- |
+| `config size VALUE` | Sets the ribbon width or the size of particles and tether points, from 1 to 32 |
+| `config amount VALUE` | Sets particle density (1-100), or ribbon or tether length (10-500) |
+| `config fade VALUE` | Sets how long the trail lasts, from 100 to 2000 milliseconds |
+| `config fps VALUE` | Sets the frame-rate limit, from 1 to 60; the default is 30 |
+| `reset` | Restores default settings and turns trails off; keeps your own presets |
+| `log` | Shows the last 20 saved actions, oldest first |
+
+These adjustments apply on top of the selected preset without changing the preset
+itself. Use `config size default` to remove an adjustment. Choosing another preset keeps
+adjustments that fit it and removes any that do not. `show` and `preview` describe the
+preset itself, without these adjustments.
+
+Settings are saved in `$XDG_CONFIG_HOME/demiarch/cursor-trails.json` when
+`XDG_CONFIG_HOME` is an absolute path, and otherwise in
+`~/.config/demiarch/cursor-trails.json`. For example:
+
+```json
+{
+  "version": 1,
+  "enabled": false,
+  "preset": "builtin:particles",
+  "fps": 30,
+  "overrides": {"size": 5, "amount": 10, "fade": 700}
+}
+```
+
+Each successful change is recorded in the last-action log,
+`~/.local/state/demiarch/cursor-trails.log`. If `XDG_STATE_HOME` is an absolute path,
+the log is `$XDG_STATE_HOME/demiarch/cursor-trails.log`. Only the last 20 actions are
+kept. The log does not record pointer positions. Dry runs and rejected commands do not
+write to it. All commands accept `--json`.
+
+Apps connected through ~demiarch mcp~ can read these settings by name, such as
+`cursor/trails-enabled`, `cursor/trails-preset`, `cursor/trails-size`,
+`cursor/trails-amount` and `cursor/trails-fade`. Changing them requires
+`demiarch mcp --allow-writes`. Each change is logged, and `undo` restores all of the
+cursor trail settings from before that change.
+
 ### Make your own trail preset
+
+The easiest way is to copy a built-in preset and change the copy:
+
+```bash
+demiarch cursor-trails import tether --name my-trail
+demiarch cursor-trails edit my-trail name "My Chain"
+demiarch cursor-trails edit my-trail tether.points 8
+demiarch cursor-trails set user:my-trail
+```
+
+`import` copies a preset or a JSON file, including its PNG sprite if it has one.
+`--name` sets the new preset's ID. Importing never replaces an existing preset.
+Built-in presets cannot be edited or removed. To remove one of your presets, run
+`demiarch cursor-trails remove user:my-trail`. If it was selected, the default
+`builtin:ribbon` is selected instead. Images in your preset folder are kept because
+another preset may use them.
+
+To remove a sprite from one of your presets, use
+`demiarch cursor-trails edit my-trail tether.sprite null`.
+
+You can also create a preset file by hand:
 
 1. Create a folder and save a copy of a built-in preset to start from:
 
@@ -603,7 +727,8 @@ yours have the same ID, use `builtin:particles` or `user:particles`. Plain
 
    The second command works after you move the file into your preset folder.
 
-4. Move the file into `~/.local/share/demiarch/cursor-trails/` and run
+4. Import the file with `demiarch cursor-trails import ~/my-trail.json`, or move it into
+   `~/.local/share/demiarch/cursor-trails/`, then run
    `demiarch cursor-trails list`.
 
 If you set `XDG_DATA_HOME` to an absolute path, your presets are in
@@ -614,7 +739,8 @@ is listed as `invalid`, along with the reason, and does not affect the other pre
 
 Only `version`, `name` and `mode` are required. Omitted optional fields use their
 defaults. Sizes are in logical pixels. Preset files can be up to 16 KiB, and unknown
-fields are rejected.
+fields are rejected. The table lists the values used for omitted fields; the built-in
+ribbon sets its own values, described above.
 
 | Field | Values | Default |
 | --- | --- | --- |
@@ -646,6 +772,41 @@ A sprite must be a relative path and stay inside the folder containing the prese
 Links to images outside that folder are rejected. The image can be up to 512 by 512
 pixels and 1 MiB.
 
+### Use your own image
+
+1. Copy a PNG image into your preset folder. A transparent image usually works best:
+
+   ```bash
+   mkdir -p ~/.local/share/demiarch/cursor-trails/images
+   cp ~/Pictures/my-image.png ~/.local/share/demiarch/cursor-trails/images/my-image.png
+   ```
+
+2. Create a particle trail that uses the image:
+
+   ```bash
+   demiarch cursor-trails import particles --name my-images
+   demiarch cursor-trails edit my-images particles.sprite images/my-image.png
+   demiarch cursor-trails set user:my-images
+   demiarch cursor-trails on
+   ```
+
+For a tether, use `tether.sprite` in the same way. The image keeps its own colors and
+transparency and is drawn at the trail's `size`, up to 32 logical pixels. It is
+loaded once and loaded again if the preset or the image changes.
+
+If the image is missing, damaged or too large, the trail shows dots instead. To find
+the problem, run:
+
+```bash
+demiarch cursor-trails log
+demiarch cursor-trails validate my-images
+```
+
+Put a corrected image in the same place, or remove the image setting with
+`demiarch cursor-trails edit my-images particles.sprite null`.
+
+### Ribbon and tether examples
+
 The following ribbon and tether options can replace the `mode` and `particles`
 fields in the example above:
 
@@ -666,5 +827,41 @@ fields in the example above:
 are off, the preset is `builtin:ribbon`, and the frame-rate limit is 30. If a selected
 preset is missing or invalid, status reports the problem and uses a built-in preset.
 The last recorded action comes from `~/.local/state/demiarch/cursor-trails.log`, or
-`$XDG_STATE_HOME/demiarch/cursor-trails.log`. Active trails and the current frame rate
-remain off and zero in this version.
+`$XDG_STATE_HOME/demiarch/cursor-trails.log`.
+
+### When cursor trails pause
+
+Every trail disappears when it finishes fading. They also pause automatically when the
+focused window is fullscreen or a game, when the pointer's monitor shows a fullscreen
+window, and when the pointer is over a game, including a windowed game. They resume
+when that condition ends.
+
+Turning on **Reduced Effects / Low-Power** stops the background process without
+changing your saved choice:
+
+```bash
+demiarch reduced-effects on
+demiarch reduced-effects off
+```
+
+Trails draw at up to 30 frames per second by default. You can set up to 60 with
+`demiarch cursor-trails config fps 60`. On battery, the limit is 20. There are at most
+120 particles, 128 ribbon points or 32 tether points. No trail lasts more than
+2 seconds after the pointer stops. If the background process uses
+too much processor time, it lowers its frame rate and, if needed, pauses. To try again
+after such a pause, run `demiarch cursor-trails on`.
+
+The `daemon` field in `status` says whether the background process is running.
+With `--json`, `daemon` also contains its process ID. The `reason` field is one of:
+
+| Reason | Meaning |
+| --- | --- |
+| `disabled` | Trails are off |
+| `idle` | Trails are on and the pointer is still |
+| `active` | A trail is visible |
+| `fullscreen`, `game` | Paused for a fullscreen window or a game |
+| `reduced-effects` | Reduced Effects / Low-Power is on |
+| `cpu-limit` | Paused because the trail used too much processor time |
+| `ipc-error` | Waiting for the desktop to respond |
+| `stopped` | Trails are enabled, but the background process is stopped; run `demiarch cursor-trails on` |
+| `no-session` | The choice is saved and applies when you log in to the desktop |

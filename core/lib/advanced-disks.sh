@@ -368,12 +368,16 @@ adv_read_plan() {
     esac
     [[ -z ${AD_REQ["$mount.disk"]:-} ]] || adv_die "duplicate assignment or mount point: $mount"
     [[ $dev =~ ^/dev/[A-Za-z0-9_./:+-]+$ ]] || adv_die "plan line $lineno: invalid device $dev"
-    if [[ $size == format || $size == keep ]]; then
+    if [[ $size == share && $mount != /boot ]]; then
+      adv_die "plan line $lineno: share is only available for /boot; use /boot <partition> share"
+    fi
+    if [[ $size == format || $size == keep || $size == share ]]; then
       (( ${#fields[@]} == 3 )) \
         || adv_die "plan line $lineno: an existing partition takes no additional options; use <mount point> <partition> <format|keep>"
       case $mount:$size in
         /:format|/home:format|/home:keep|swap:format|swap:keep) ;;
         /:keep) adv_die "plan line $lineno: root (/) must use format; it cannot be kept" ;;
+        /boot:share) ;;
         /boot:*) adv_die "plan line $lineno: reusing an EFI system partition is not available; Advanced mode creates a new EFI system partition" ;;
       esac
       AD_REQ["$mount.disk"]=$dev
@@ -411,7 +415,7 @@ adv_read_plan() {
     AD_REQ["/boot.start"]=''
     if [[ -n ${AD_REQ["/.action"]:-} ]]; then AD_REQ["/boot.auto"]=1; fi
   fi
-  [[ ${AD_REQ["/boot.bytes"]} == 1073741824 ]] \
+  [[ ${AD_REQ["/boot.action"]:-} == share || ${AD_REQ["/boot.bytes"]} == 1073741824 ]] \
     || adv_die "the new EFI system partition must be 1GiB"
   AD_MOUNTS=(/boot / /home swap)
   for mount in / /home swap; do
@@ -455,6 +459,87 @@ adv_request_device() {
   AD_REQ["$m.partition"]=$part
   AD_REQ["$m.parent"]=$owner
   AD_RESOLVED=$owner
+}
+
+# Check an existing ESP for sharing without mounting it.
+# On failure, prints one reason code and returns 1. On success, AD_SHARED_FREE holds
+# the free bytes when the function is called directly.
+ad_check_shared_esp() {
+  local dev=${1:-} file type info line key entry free='' count=0 has_efi=0
+  local version='' fstype=''
+  AD_SHARED_REASON="ok"
+  AD_SHARED_FREE=''
+  [[ -n $dev ]] || AD_SHARED_REASON="invalid-device"
+  file=$dev
+  if [[ -n ${AD_ROOT:-} && $dev == /dev/* ]]; then file="$AD_ROOT$dev"; fi
+
+  if [[ $AD_SHARED_REASON == ok ]]; then
+    if ! type=$(LC_ALL=C lsblk -no PARTTYPE "$dev" 2>/dev/null); then
+      AD_SHARED_REASON="partition-type-check-failed"
+    else
+      type=${type//[[:space:]]/}
+      [[ ${type,,} == c12a7328-f81f-11d2-ba4b-00a0c93ec93b ]] || AD_SHARED_REASON="not-esp"
+    fi
+  fi
+  if [[ $AD_SHARED_REASON == ok ]]; then
+    if ! info=$(LC_ALL=C blkid -p -o export "$file" 2>/dev/null); then
+      AD_SHARED_REASON="filesystem-check-failed"
+    else
+      while IFS= read -r line; do
+        key=${line%%=*}
+        case $key in
+          VERSION) version=${line#*=} ;;
+          TYPE) fstype=${line#*=} ;;
+        esac
+      done <<< "$info"
+      [[ $version == FAT32 && $fstype == vfat ]] || AD_SHARED_REASON=not-fat32
+    fi
+  fi
+  if [[ $AD_SHARED_REASON == ok ]]; then
+    if ! info=$(MTOOLS_SKIP_CHECK=1 LC_ALL=C mdir -i "$file" ::/ 2>/dev/null); then
+      AD_SHARED_REASON="free-space-check-failed"
+    else
+      while IFS= read -r line; do
+        if [[ $line == *' bytes free'* ]]; then
+          line=${line%% bytes free*}
+          free=${line//[[:space:],]/}
+          count=$((count + 1))
+        fi
+      done <<< "$info"
+      if (( count != 1 )) || [[ ! $free =~ ^[0-9]{1,16}$ ]]; then
+        AD_SHARED_REASON="free-space-check-failed"
+      else
+        AD_SHARED_FREE=$((10#$free))
+        (( AD_SHARED_FREE >= 536870912 )) || AD_SHARED_REASON="insufficient-space"
+      fi
+    fi
+  fi
+  if [[ $AD_SHARED_REASON == ok ]]; then
+    if info=$(MTOOLS_SKIP_CHECK=1 LC_ALL=C mdir -b -a -i "$file" ::/EFI 2>/dev/null); then
+      while IFS= read -r line; do
+        entry=${line%/}
+        entry=${entry##*/}
+        [[ ${entry,,} != demiarch ]] || AD_SHARED_REASON="demiarch-exists"
+      done <<< "$info"
+    else
+      # An ESP without an EFI directory is usable if its root can be read.
+      if info=$(MTOOLS_SKIP_CHECK=1 LC_ALL=C mdir -b -a -i "$file" ::/ 2>/dev/null); then
+        while IFS= read -r line; do
+          entry=${line%/}
+          entry=${entry##*/}
+          [[ ${entry,,} != efi ]] || has_efi=1
+        done <<< "$info"
+        (( ! has_efi )) || AD_SHARED_REASON="efi-directory-check-failed"
+      else
+        AD_SHARED_REASON="efi-directory-check-failed"
+      fi
+    fi
+  fi
+  if [[ $AD_SHARED_REASON != ok ]]; then
+    printf '%s\n' "$AD_SHARED_REASON"
+    return 1
+  fi
+  return 0
 }
 
 # Partitions that Advanced mode must never format or reuse.
@@ -509,7 +594,24 @@ adv_record_existing() {
     || adv_die "$part ${AD_DEV["$part.busy"]}; unmount or deactivate it before installing"
   [[ -z ${AD_DEV["$part.probeerror"]:-} ]] || adv_die "${AD_DEV["$part.probeerror"]}"
   adv_protected "$part"
-  [[ -z $AD_PROTECTED ]] || adv_die "refusing to use $part ($AD_PROTECTED)"
+  if [[ $m == /boot && $action == share ]]; then
+    local shared_fs
+    if ! ad_check_shared_esp "$part" >/dev/null; then
+      adv_die "cannot share $part: ${AD_SHARED_REASON:-shared-esp-check-failed}"
+    fi
+    [[ ${AD_PART["$part.type"]^^} == C12A7328-F81F-11D2-BA4B-00A0C93EC93B ]] \
+      || adv_die "cannot share $part: not-esp"
+    [[ -z ${AD_DEV["$part.pt"]:-} ]] || adv_die "refusing to use $part (contains another partition table)"
+    for shared_fs in "${AD_DEV["$part.fstype"]:-}" "${AD_DEV["$part.fs"]:-}" "${AD_DEV["$part.bt"]:-}"; do
+      case ${shared_fs,,} in
+        bitlocker|crypto_luks|lvm2_member|linux_raid_member)
+          adv_die "refusing to use $part (contains $shared_fs)" ;;
+      esac
+    done
+    AD_PLAN["$m.shared_free"]=$AD_SHARED_FREE
+  else
+    [[ -z $AD_PROTECTED ]] || adv_die "refusing to use $part ($AD_PROTECTED)"
+  fi
   [[ -n ${AD_DEV["$part.partuuid"]:-} && ${AD_DEV["$part.partuuid"]} != 00000000-0000-0000-0000-000000000000 ]] \
     || adv_die "$part has no partition UUID"
 
@@ -549,7 +651,10 @@ adv_record_existing() {
   AD_PLAN["$m.fsuuid"]=$uuid
   AD_PLAN["$m.signature"]=$AD_SIG
 
-  if [[ $action == keep ]]; then
+  if [[ $action == share ]]; then
+    [[ $m == /boot && $fs == vfat && ${AD_B[VERSION]:-} == FAT32 ]] || adv_die "cannot share $part: not-fat32"
+    AD_PLAN["$m.fs"]=FAT32
+  elif [[ $action == keep ]]; then
     if [[ $m == /home ]]; then
       case $fs in
         ext4|btrfs|xfs) ;;
@@ -1379,6 +1484,8 @@ adv_warnings() {
         warnings[wi]=${warnings[$wi]//will remain untouched/will be formatted ($AD_ACTION_MOUNT)} ;;
       keep)
         warnings[wi]=${warnings[$wi]//will remain untouched/will be kept and reused ($AD_ACTION_MOUNT)} ;;
+      share)
+        warnings[wi]=${warnings[$wi]//will remain untouched/will be shared without formatting ($AD_ACTION_MOUNT)} ;;
     esac
   done
   (( ! bitlocker )) || warnings+=("Changing boot settings can trigger BitLocker recovery. Save your BitLocker recovery key first.")
@@ -1392,9 +1499,19 @@ adv_warnings() {
   fi
 }
 
+# Refuse shared ESP installation until the executor can preserve existing boot files.
+adv_refuse_shared_exec() {
+  if [[ ${AD_REQ["/boot.action"]:-} == share || ${AD_PLAN["/boot.action"]:-} == share ]]; then
+    adv_die "installing to a shared ESP is not supported yet; use --dry-run to check this plan, or omit share to create a new EFI system partition"
+  fi
+}
+
 # Layouts that this version can preview but cannot install yet.
 adv_unsupported() {
   local disk
+  if [[ ${AD_REQ["/boot.action"]:-} == share ]]; then
+    echo "installing to a shared ESP is not supported yet; use --dry-run to check this plan, or omit share to create a new EFI system partition"
+  fi
   for disk in "${AD_TARGETS[@]}"; do
     if [[ ${AD_DISK["$disk.blank"]:-0} == 1 ]]; then
       printf '%s has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT\n' "$disk"
@@ -1438,7 +1555,7 @@ adv_review() {
     for m in "${AD_MOUNTS[@]}"; do
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
       case ${AD_PLAN["$m.action"]:-} in
-        keep) ;;
+        keep|share) ;;
         format)
           printf '    %s -> %s\n' "$(adv_erase_summary "${AD_PLAN["$m.part"]}")" "${AD_PLAN["$m.fs"]}" ;;
         *)
@@ -1458,6 +1575,9 @@ adv_review() {
           keep)
             printf '    %s: keep (not formatted) -> %s (UUID=%s), %s bytes, %s\n' "$dev" "$AD_ACTION_MOUNT" \
               "${AD_PLAN["$AD_ACTION_MOUNT.fsuuid"]}" "${AD_DEV["$dev.size"]}" "$(adv_describe_existing "$dev")" ;;
+          share)
+            printf '    %s: shared ESP (not formatted) -> /boot, %s bytes, %s\n' "$dev" \
+              "${AD_DEV["$dev.size"]}" "$(adv_describe_existing "$dev")" ;;
           *)
             printf '    %s: not touched, %s bytes, %s\n' "$dev" "${AD_DEV["$dev.size"]}" "$(adv_describe_existing "$dev")" ;;
         esac
@@ -1513,6 +1633,14 @@ adv_review() {
     echo
   done
 
+  if [[ ${AD_PLAN["/boot.action"]:-} == share ]]; then
+    echo "shared ESP: ${AD_PLAN["/boot.part"]}"
+    echo "  passed: GPT partition type is EFI system partition"
+    echo "  passed: filesystem is FAT32"
+    echo "  passed: at least 512 MiB free (${AD_PLAN["/boot.shared_free"]} bytes free)"
+    echo "  passed: EFI/demiarch does not exist (checked without regard to letter case)"
+    echo
+  fi
   echo "Firmware boot entry:"
   printf '  Add Arch Linux Limine Boot Loader for %s, partition %s, as the firmware default.\n' \
     "${AD_PLAN["/boot.disk"]}" "${AD_PLAN["/boot.number"]}"
@@ -1541,7 +1669,7 @@ adv_review() {
   done
   local root=${AD_PLAN["/.part"]} boot=${AD_PLAN["/boot.part"]}
   echo "  udevadm settle"
-  echo "  mkfs.fat -F 32 $boot"
+  if [[ ${AD_PLAN["/boot.action"]:-} != share ]]; then echo "  mkfs.fat -F 32 $boot"; fi
   echo "  mkfs.btrfs -L demiarch $root"
   if [[ -n ${AD_PLAN["/home.part"]:-} && ${AD_PLAN["/home.action"]:-} != keep ]]; then
     echo "  mkfs.btrfs -L demiarch-home ${AD_PLAN["/home.part"]}"
@@ -1728,10 +1856,10 @@ advanced_disk_main() (
       adv_die "$dev has no partition table; Advanced mode cannot install onto a blank disk yet and only adds partitions to an existing GPT"
     fi
   done
-  if [[ -z $dry ]]; then
+  if [[ -z $dry && ${AD_REQ["/boot.action"]:-} != share ]]; then
     ax_handle_leftovers
   fi
-  if [[ -z $dry ]]; then
+  if [[ -z $dry && ${AD_REQ["/boot.action"]:-} != share ]]; then
     # Plan reused leftovers as existing partitions before allocating anything.
     ax_bind_reuse
   fi
@@ -1745,5 +1873,6 @@ advanced_disk_main() (
   fi
   adv_review
   [[ -n $dry ]] && return 0
+  adv_refuse_shared_exec
   adv_execute "$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)"
 )

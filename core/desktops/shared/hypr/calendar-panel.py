@@ -50,7 +50,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 BAR_HEIGHT = 44
-PANEL_GAP = 4
+PANEL_GAP = 8  # same gap as the corner panels (PANEL_CORNER_GAP)
 PANEL_WIDTH = 308
 APP_CLASS = "org.demiarch.panel.calendar"
 DEFAULT_DATE_ORDER = "day"  # shipped clock is day-first when no locale is set (#49)
@@ -164,19 +164,39 @@ def first_of(fmt, tokens):
     return best
 
 
-def apply_time_locale(loc):
-    if not loc or is_c_locale(loc) or not locale_generated(loc):
-        try:
-            locale.setlocale(locale.LC_TIME, "C")
-        except locale.Error:
-            pass
-        return
+def _try_set_time_locale(loc):
+    """Set LC_TIME directly in-process without spawning 'locale -a'. Returns True on success."""
+    if not loc or is_c_locale(loc):
+        return False
     for candidate in (loc, loc.replace("UTF-8", "utf8"), loc.replace("utf8", "UTF-8")):
         try:
             locale.setlocale(locale.LC_TIME, candidate)
-            return
+            return True
         except locale.Error:
             continue
+    return False
+
+
+def apply_time_locale(loc):
+    if _try_set_time_locale(loc):
+        return
+    try:
+        locale.setlocale(locale.LC_TIME, "C")
+    except locale.Error:
+        pass
+
+
+def _nl_langinfo_fmt(attr, loc, keyword):
+    """Read d_fmt / t_fmt in-process via locale.nl_langinfo, falling back to 'locale <kw>'."""
+    code = getattr(locale, attr, None)
+    if code is not None:
+        try:
+            val = locale.nl_langinfo(code)
+            if val:
+                return val
+        except (AttributeError, locale.Error):
+            pass
+    return locale_keyword(loc, keyword)
 
 
 def locale_model(loc=None):
@@ -189,13 +209,12 @@ def locale_model(loc=None):
         "first_weekday": DEFAULT_FIRST_WEEKDAY,
         "month_first": False,
     }
-    if is_c_locale(loc) or not locale_generated(loc):
+    if is_c_locale(loc) or not _try_set_time_locale(loc):
         apply_time_locale("C")
         model["weekdays"] = weekday_labels(model["first_weekday"])
         return model
-    apply_time_locale(loc)
-    d_fmt = locale_keyword(loc, "d_fmt")
-    t_fmt = locale_keyword(loc, "t_fmt")
+    d_fmt = _nl_langinfo_fmt("D_FMT", loc, "d_fmt")
+    t_fmt = _nl_langinfo_fmt("T_FMT", loc, "t_fmt")
     month = first_of(d_fmt, ("%m", "%b", "%B", "%h"))
     day = first_of(d_fmt, ("%d", "%e"))
     if month is not None and day is not None and month < day:
@@ -504,6 +523,14 @@ class CalendarPanel:
         self.win.connect("destroy", self._on_destroy)
         self.win.connect("delete-event", self._on_delete_event)
         self._close_fading = False
+        self._pointer_inside = False
+        self._pointer_entered = False
+        self._leave_close_source = None
+        self.win.add_events(
+            Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        self.win.connect("enter-notify-event", self._on_pointer_enter)
+        self.win.connect("leave-notify-event", self._on_pointer_leave)
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("focus-out-event", self._on_focus_out)
         self._placer = None
@@ -586,6 +613,45 @@ class CalendarPanel:
         self._placement_guard_until = time.monotonic() + guard
         self.GLib.timeout_add(int(guard * 1000) + 20, self._close_if_still_unfocused)
 
+    def _cancel_leave_close(self):
+        src = getattr(self, "_leave_close_source", None)
+        if src is not None:
+            try:
+                self.GLib.source_remove(src)
+            except Exception:
+                pass
+            self._leave_close_source = None
+
+    def _on_pointer_enter(self, _widget, event):
+        if getattr(event, "detail", None) == self.Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = True
+        self._pointer_entered = True
+        self._cancel_leave_close()
+        return False
+
+    def _on_pointer_leave(self, _widget, event):
+        if getattr(event, "detail", None) == self.Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = False
+        if not self._pointer_entered or time.monotonic() < self._placement_guard_until:
+            return False
+        self._cancel_leave_close()
+        delay = getattr(self.dg, "PANEL_LEAVE_CLOSE_MS", 350)
+        self._leave_close_source = self.GLib.timeout_add(delay, self._close_if_pointer_left)
+        return False
+
+    def _close_if_pointer_left(self):
+        self._leave_close_source = None
+        if self._pointer_inside or time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.win.get_mapped():
+            return False
+        if self._state_directory:
+            record_focus_close(self._state_directory)
+        self.win.close()
+        return False
+
     def _on_focus_out(self, *_args):
         if time.monotonic() < self._placement_guard_until:
             return False
@@ -628,6 +694,9 @@ class CalendarPanel:
         return True
 
     def _on_destroy(self, *_args):
+        self._cancel_leave_close()
+        if hasattr(self.dg, "clear_panel_pid"):
+            self.dg.clear_panel_pid("calendar")
         anim = getattr(self.win, "_popup_opacity_anim", None)
         if anim is not None:
             anim.stop()
@@ -726,6 +795,10 @@ def run_panel():
         # A second click during GTK imports already cancelled this startup.
         if not is_panel_owner(directory):
             return 0
+        if hasattr(dg, "close_other_bar_panel"):
+            dg.close_other_bar_panel("calendar")
+        if hasattr(dg, "write_panel_pid"):
+            dg.write_panel_pid("calendar")
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk, state_directory=directory)
         if hasattr(dg, "track_panel_clearance"):

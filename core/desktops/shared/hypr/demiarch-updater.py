@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -106,52 +107,12 @@ window.demiarch-updater-window.opaque-fallback {{
   background-color: {surface};
 }}
 .demiarch-updater-frame {{
-  background-color: {surface};
+  background-color: alpha({surface}, 0.88);
   color: {text};
-  border-style: solid;
-  border-color: alpha({primary}, 0.55);
-  border-width: 2px;
-  border-radius: 10px;
   padding: 16px;
   font-family: "Maple Mono NF", "Noto Sans", sans-serif;
   font-style: italic;
   font-size: 11pt;
-}}
-.demiarch-updater-frame.center {{
-  border-radius: 10px;
-  border-width: 2px;
-}}
-.demiarch-updater-frame.northwest {{
-  border-radius: 0 0 10px 0;
-  border-width: 0 2px 2px 0;
-}}
-.demiarch-updater-frame.northeast {{
-  border-radius: 0 0 0 10px;
-  border-width: 0 0 2px 2px;
-}}
-.demiarch-updater-frame.southwest {{
-  border-radius: 0 10px 0 0;
-  border-width: 2px 2px 0 0;
-}}
-.demiarch-updater-frame.southeast {{
-  border-radius: 10px 0 0 0;
-  border-width: 2px 0 0 2px;
-}}
-.demiarch-updater-frame.north {{
-  border-radius: 0 0 10px 10px;
-  border-width: 0 2px 2px 2px;
-}}
-.demiarch-updater-frame.south {{
-  border-radius: 10px 10px 0 0;
-  border-width: 2px 2px 0 2px;
-}}
-.demiarch-updater-frame.west {{
-  border-radius: 0 10px 10px 0;
-  border-width: 2px 2px 2px 0;
-}}
-.demiarch-updater-frame.east {{
-  border-radius: 10px 0 0 10px;
-  border-width: 2px 0 2px 2px;
 }}
 .demiarch-updater-header {{
   padding: 0 2px 10px 2px;
@@ -1816,6 +1777,12 @@ def _tooltip_border_css(palette):
 def _apply_css(Gdk, Gtk, palette):
     provider = Gtk.CssProvider()
     css = UPDATER_CSS.format(**palette) + _tooltip_border_css(palette)
+    dg = _import_demiarch_gtk()
+    css += dg.popup_border_css(
+        settings=dg.tooltip_border_settings(),
+        primary=palette["primary"],
+        selectors=(".demiarch-updater-frame",),
+    )
     provider.load_from_data(css.encode("utf-8"))
     screen = Gdk.Screen.get_default()
     if screen is not None:
@@ -2076,9 +2043,22 @@ class UpdaterWindow:
         self.status_data = status_data or collect_initial_status()
 
         Gtk = self.Gtk
+        self._placer = None
+        self._placement_guard_until = 0.0
+        self._pointer_inside = False
+        self._pointer_entered = False
+        self._leave_close_source = None
+        self._close_fading = False
+        self._dg = _import_demiarch_gtk() if self.anchor != "center" else None
         self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.win.set_title("demiArch Updater")
-        self.win.set_wmclass("demiarch-updater", "demiarch-updater")
+        if self.anchor != "center" and self._dg is not None and hasattr(self._dg, "panel_window_class"):
+            self._panel_class = self._dg.panel_window_class(self.anchor)
+            self._dg.set_window_class(self._panel_class)
+            self.win.set_wmclass(self._panel_class, self._panel_class)
+        else:
+            self._panel_class = "demiarch-updater"
+            self.win.set_wmclass("demiarch-updater", "demiarch-updater")
         self.win.set_decorated(False)
         self.win.set_resizable(False)
         if self.anchor == "center":
@@ -2096,6 +2076,11 @@ class UpdaterWindow:
         self._build_header()
         self._build_stack()
 
+        self.win.add_events(
+            self.Gdk.EventMask.ENTER_NOTIFY_MASK | self.Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        self.win.connect("enter-notify-event", self._on_pointer_enter)
+        self.win.connect("leave-notify-event", self._on_pointer_leave)
         self.win.connect("delete-event", self._on_delete)
         self.win.connect("key-press-event", self._on_key_press)
         self.win.connect("focus-out-event", self._on_focus_out)
@@ -2723,37 +2708,30 @@ class UpdaterWindow:
         geom = monitor.get_geometry()
         return monitor, (geom.x, geom.y, geom.width, geom.height)
 
+    def _guard_placement(self):
+        guard = getattr(self._dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if self._dg else 0.35
+        self._placement_guard_until = time.monotonic() + guard
+        self.GLib.timeout_add(int(guard * 1000) + 20, self._close_if_still_unfocused)
+
     def _configure_anchor_placement(self):
         if self._placed:
             return
         if self.anchor == "center":
             self._placed = True
             return
-        monitor, geom_tuple = self._monitor_geometry()
-        placement = compute_anchor_placement(
-            self.anchor, UPDATER_WIDTH, 320, BAR_HEIGHT, geom_tuple
-        )
-        LayerShell = _import_layer_shell()
-        if LayerShell is not None and LayerShell.is_supported():
-            LayerShell.init_for_window(self.win)
-            LayerShell.set_namespace(self.win, UPDATER_NAMESPACE)
-            LayerShell.set_layer(self.win, LayerShell.Layer.OVERLAY)
-            LayerShell.set_exclusive_zone(self.win, placement["exclusive_zone"])
-            # ON_DEMAND allows the separate --askpass password dialog to take focus cleanly.
-            LayerShell.set_keyboard_mode(self.win, LayerShell.KeyboardMode.ON_DEMAND)
-            edge_map = {
-                "top": LayerShell.Edge.TOP,
-                "bottom": LayerShell.Edge.BOTTOM,
-                "left": LayerShell.Edge.LEFT,
-                "right": LayerShell.Edge.RIGHT,
-            }
-            wanted = set(placement["edges"])
-            for name, edge in edge_map.items():
-                LayerShell.set_anchor(self.win, edge, name in wanted)
-                LayerShell.set_margin(self.win, edge, placement["margins"].get(name, 0))
-            if monitor is not None:
-                LayerShell.set_monitor(self.win, monitor)
-            self._using_layer_shell = True
+        # Anchored bar updater uses the shared floating Hyprland-window panel path (#536).
+        dg = self._dg or _import_demiarch_gtk()
+        self._dg = dg
+        self._using_layer_shell = False
+        if dg is not None and hasattr(dg, "FloatingPopupPlacer"):
+            if hasattr(dg, "close_other_bar_panel"):
+                dg.close_other_bar_panel("updater")
+            if hasattr(dg, "write_panel_pid"):
+                dg.write_panel_pid("updater")
+            self._placer = dg.FloatingPopupPlacer(
+                self.win, self.anchor, self._panel_class,
+                on_guard=self._guard_placement,
+            )
             self._placed = True
             return
         self.win.set_type_hint(self.Gdk.WindowTypeHint.DIALOG)
@@ -3404,6 +3382,11 @@ class UpdaterWindow:
         return False
 
     def _create_backdrop(self):
+        if self._dg is not None and hasattr(self._dg, "_PanelBackdrop") and not self._using_layer_shell:
+            return self._dg._PanelBackdrop(
+                self._on_outside_click, floating=True,
+                placer=self._placer, owner=self.win,
+            )
         return _UpdaterBackdrop(self._on_outside_click, self.Gdk, self.Gtk)
 
     def _destroy_backdrop(self):
@@ -3483,8 +3466,54 @@ class UpdaterWindow:
             return
         self.request_close()
 
+    def _cancel_leave_close(self):
+        src = getattr(self, "_leave_close_source", None)
+        if src is not None:
+            try:
+                self.GLib.source_remove(src)
+            except Exception:
+                pass
+            self._leave_close_source = None
+
+    def _on_pointer_enter(self, _widget, event):
+        if getattr(event, "detail", None) == self.Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = True
+        self._pointer_entered = True
+        self._cancel_leave_close()
+        return False
+
+    def _on_pointer_leave(self, _widget, event):
+        if getattr(event, "detail", None) == self.Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = False
+        if (self.anchor == "center" or not self._pointer_entered
+                or self.hold_open or self.state == "running" or self.auth_active):
+            return False
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        self._cancel_leave_close()
+        delay = getattr(self._dg, "PANEL_LEAVE_CLOSE_MS", 350) if self._dg else 350
+        self._leave_close_source = self.GLib.timeout_add(delay, self._close_if_pointer_left)
+        return False
+
+    def _close_if_pointer_left(self):
+        self._leave_close_source = None
+        if (self.anchor == "center" or self._pointer_inside
+                or self.hold_open or self.state == "running" or self.auth_active):
+            return False
+        if time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.win.get_mapped():
+            return False
+        if self._dg is not None and hasattr(self._dg, "record_panel_focus_close"):
+            self._dg.record_panel_focus_close("updater")
+        self.request_close()
+        return False
+
     def _on_focus_out(self, *_args):
-        if self.anchor == "center" or self.hold_open or self.state == "running" or self.auth_active:
+        if (self.anchor == "center" or self.hold_open or self.state == "running"
+                or self.auth_active or time.monotonic() < self._placement_guard_until):
             return False
         self._cancel_focus_out_timer()
         self._focus_out_source = self.GLib.timeout_add(
@@ -3501,7 +3530,12 @@ class UpdaterWindow:
         return False
 
     def _on_win_destroy(self, *_args):
+        self._cancel_leave_close()
         self._cancel_focus_out_timer()
+        if self._placer is not None:
+            self._placer.stop()
+        if self._dg is not None and hasattr(self._dg, "clear_panel_pid"):
+            self._dg.clear_panel_pid("updater")
         self._destroy_backdrop()
 
     def _on_key_press(self, _win, event):
@@ -3577,10 +3611,16 @@ class UpdaterWindow:
             self.completion_actions.set_visible(True)
             self.action_feedback.set_visible(False)
             self.log_scroll.set_visible(self.log_expanded)
-        if self.anchor != "center" and self._using_layer_shell:
+        if self.anchor != "center":
             if self._backdrop is None:
                 self._backdrop = self._create_backdrop()
-            self._sync_backdrop()
+            if self._placer is not None and getattr(self._placer, "_hidden_for_placement", False):
+                self._backdrop.show(hidden=True)
+                self._placer.add_reveal_callback(self._backdrop.reveal)
+                self._placer._last_trigger = "show"
+                self._placer.schedule(initial=True)
+            else:
+                self._sync_backdrop()
         self._sync_window_geometry()
         if self.auth_active:
             self.auth_entry.grab_focus()

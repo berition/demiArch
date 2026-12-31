@@ -94,6 +94,8 @@ SCHEMA_DATA, OPTIONS, BY_KEY, CATEGORIES = load_schema()
 # The schema catalog records Hyprland's own defaults; visuals.lua ships automatic HDR off (#602).
 if "render:cm_auto_hdr" in BY_KEY:
     BY_KEY["render:cm_auto_hdr"]["default"] = 0
+if "render:cm_sdr_eotf" in BY_KEY:
+    BY_KEY["render:cm_sdr_eotf"]["default"] = "gamma22"
 
 # input.lua turns Num Lock on by default (#589).
 if "input:numlock_by_default" in BY_KEY:
@@ -1267,6 +1269,42 @@ def reload_bar(environ=None):
         return False
 
 
+def sync_cursor_trails(environ=None):
+    # Stop optional cursor trails under Reduced Effects, or restore the saved choice.
+    env = os.environ if environ is None else environ
+    roots = [HERE]
+    if env.get("DEMIARCH_ROOT"):
+        roots.append(os.path.join(env["DEMIARCH_ROOT"], "desktops", "shared", "hypr"))
+    command = shutil.which("demiarch")
+    if command:
+        base = os.path.dirname(os.path.dirname(os.path.realpath(command)))
+        roots.append(os.path.join(base, "desktops", "shared", "hypr"))
+    roots.append("/usr/local/lib/demiarch/desktops/shared/hypr")
+    directory = next((d for d in roots if os.path.isfile(os.path.join(d, "cursor_trails_daemon.py"))), None)
+    if directory is None:
+        return
+    # Leave users who have never enabled trails untouched.
+    runtime = env.get("XDG_RUNTIME_DIR", "")
+    if (not os.path.lexists(os.path.join(config_dir(environ), "cursor-trails.json"))
+            and not (runtime and os.path.lexists(os.path.join(runtime, "demiarch-cursor-trails.lock")))):
+        return
+    added = directory not in sys.path
+    previous = sys.dont_write_bytecode
+    if added:
+        sys.path.insert(0, directory)
+    try:
+        sys.dont_write_bytecode = True
+        import cursor_trails_daemon
+        cursor_trails_daemon.sync(environ)
+    except Exception as err:
+        # An optional effect must not undo the saved Reduced Effects choice.
+        print(f"hyprland-settings: could not update cursor trails: {err}", file=sys.stderr)
+    finally:
+        sys.dont_write_bytecode = previous
+        if added and directory in sys.path:
+            sys.path.remove(directory)
+
+
 def set_reduced_effects(enabled, environ=None):
     """Turn the preset on or off. Returns (enabled, changed, hyprland_reloaded)."""
     enabled = bool(enabled)
@@ -1277,6 +1315,7 @@ def set_reduced_effects(enabled, environ=None):
     _atomic_write(path, json.dumps({"enabled": enabled}, indent=2) + "\n")
     reloaded = reload_hyprland(environ)
     reload_bar(environ)
+    sync_cursor_trails(environ)
     return enabled, True, reloaded
 
 
@@ -1588,10 +1627,9 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             dg.style(key_lbl, "demiarch-empty")
             title_line.pack_start(key_lbl, True, True, 0)
 
-            mod_badge = Gtk.Label(label="Modified")
-            dg.style(mod_badge, "demiarch-badge")
-            mod_badge.set_no_show_all(True)
-            mod_badge.set_visible(is_mod)
+            mod_badge, rst = dg.modified_controls(
+                Gtk, is_mod, f"Reset {key} to default ({opt['default']})",
+                lambda _b, k=key: self.reset_option(k))
             title_line.pack_start(mod_badge, False, False, 0)
             if opt.get("deprecated"):
                 dep_badge = Gtk.Label(label="Deprecated")
@@ -1613,11 +1651,6 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             widget = self._build_control(opt, val)
             right.pack_start(widget, False, False, 0)
 
-            rst = Gtk.Button(label="Reset")
-            rst.set_tooltip_text(f"Reset {key} to default ({opt['default']})")
-            rst.connect("clicked", lambda _b, k=key: self.reset_option(k))
-            rst.set_no_show_all(True)
-            rst.set_visible(is_mod)
             right.pack_start(rst, False, False, 0)
 
             self.row_widgets[key] = (mod_badge, rst)
@@ -1806,8 +1839,7 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
                 pair = self.row_widgets.get(key)
                 if pair is not None:
                     mod_badge, rst_btn = pair
-                    mod_badge.set_visible(True)
-                    rst_btn.set_visible(True)
+                    dg.sync_modified_controls((mod_badge, rst_btn), True)
                 suffix = " (Hyprland reloaded)" if reloaded else " (saved)"
                 self.win.set_status(f"{key} = {format_display_value(key, norm)}{suffix}")
             except (ValueError, OSError) as err:
