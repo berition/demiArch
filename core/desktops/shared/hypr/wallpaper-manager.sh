@@ -941,6 +941,12 @@ delete_wallpaper() {
 # ─────────────────────────────────────────────────────────────────────── GTK3 window ──
 interactive() {
   if command -v python3 >/dev/null && [[ -f $here/wallpaper-manager.py ]]; then
+    if [[ -f $here/settings-window.py ]]; then
+      # Open this panel as a page of the combined Settings window (#661).
+      export WALLPAPER_DIR="$folder"
+      unset DEMIARCH_ROFI_ANCHOR
+      exec python3 "$here/settings-window.py" wallpaper
+    fi
     exec python3 "$here/wallpaper-manager.py" "$folder"
   fi
   die "python3 or wallpaper-manager.py is missing, so the Wallpaper Manager window cannot open"

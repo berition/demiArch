@@ -2,7 +2,7 @@
 
 Native GTK3 multi-monitor settings app and command-line tool for Hyprland.
 
-Open **Displays** from the `dA` Settings Hub (`Super+Ctrl+Space`), or run
+Open **Settings → Displays** from the `dA` button or with `Super+Ctrl+Space`, or run
 `~/.config/hypr/display.sh`.
 
 ## Capabilities
@@ -28,7 +28,7 @@ Open **Displays** from the `dA` Settings Hub (`Super+Ctrl+Space`), or run
 
 Automatic HDR switching for fullscreen apps is off by default. The **Automatic HDR**
 switch under **All displays** in the Displays panel saves the choice in the same
-store as **Settings -> Advanced** and reloads Hyprland immediately.
+store as the other Hyprland settings and reloads Hyprland immediately.
 **Default** restores the shipped value (off). This setting is global and is separate
 from each monitor's **Color / HDR** setting.
 
@@ -40,7 +40,7 @@ from each monitor's **Color / HDR** setting.
 ```
 
 Values: `0` disables automatic HDR, `1` enables HDR, and `2` enables HDR using the
-display's EDID (available in **Settings -> Advanced**).
+display's EDID.
 
 ## Command-line interface
 
