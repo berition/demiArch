@@ -152,6 +152,7 @@ standalone=(
   test-live-latest-release-646
   test-advanced-disks-562
   test-simple-install-regression-562
+  test-advanced-disk-ui-562
 )
 
 usage() {

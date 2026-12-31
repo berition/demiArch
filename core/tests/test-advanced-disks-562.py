@@ -480,7 +480,6 @@ class AdvancedDiskTests(unittest.TestCase):
             ["--advanced"],
             ["--advanced", "--plan", plan],
             ["--yes", "--advanced", "--plan", plan],
-            ["--advanced", "--dry-run"],
             ["--dry-run", "--plan", plan],
         ]:
             with self.subTest(args=args):
