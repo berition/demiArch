@@ -32,8 +32,13 @@ waybar_rule_fade_ok() {
   rule=$(grep -E '^hl\.layer_rule\(\{ name = "bar-blur"' "$rules") || return 1
   [[ $rule == *'namespace = "^(demiarch-bar(-top|-bottom)?|waybar)$"'* && $rule == *'animation = "fade"'* ]] || return 1
   [[ $rule == *'blur = true'* && $rule == *'ignore_alpha = 0.3'* ]] || return 1
-  # No other layer rule sets an animation style or turns layer animations off.
-  ! grep -E '^hl\.layer_rule' "$rules" | grep -Ev 'name = "(bar-blur|magic-lamp-overlay)"' | grep -Eq 'animation|no_anim'
+  # No other layer rule sets an animation style or turns layer animations off
+  # (transparent fullscreen effect overlays disable compositor animations).
+  local extra
+  extra=$(grep -E '^hl\.layer_rule' "$rules" \
+    | grep -Ev 'name = "(bar-blur|magic-lamp-overlay|cursor-trails-overlay)"' \
+    | grep -E 'animation|no_anim' || true)
+  [[ -z $extra ]]
 }
 
 animations_enabled_ok() {

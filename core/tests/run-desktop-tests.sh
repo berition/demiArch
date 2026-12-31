@@ -396,7 +396,7 @@ no_software_render_next_to_real_gpu() {
     desktop_machine_text > "$work/hw-vm.lua" ) || return 1
   grep -q 'LIBGL_ALWAYS_SOFTWARE' "$work/hw-vm.lua" \
     && grep -q 'systemd-detect-virt --vm' "$repo/lib/hardware.sh" \
-    && grep -q 'DEMIARCH_VIRT="$HW_VIRTUALIZATION"' "$repo/install.sh"
+    && grep -q 'DEMIARCH_VIRT="$HW_VIRTUALIZATION"' "$repo/lib/install-system.sh"
 }
 
 # An old hardware layer with the VM lines on a real NVIDIA desktop loses them (after a backup).
@@ -444,7 +444,7 @@ nvidia_sleep_set_up() {
 amd_iommu_pt() {
   root_stubs
   [[ $(HW_CPU_VENDOR=amd kernel_cmdline_extra) == ' iommu=pt' && -z $(HW_CPU_VENDOR=intel kernel_cmdline_extra) ]] || return 1
-  grep -q 'rootflags=subvol=@ rw$KERNEL_EXTRA' "$repo/install.sh" || return 1
+  grep -q 'rootflags=subvol=@ rw$KERNEL_EXTRA' "$repo/lib/install-system.sh" || return 1
   local dest=$work/limine-root i
   mkdir -p "$dest/boot"
   printf 'timeout: 5\n\n/Arch Linux\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux.img\n\n/Arch Linux (LTS fallback)\n    protocol: linux\n    cmdline: root=UUID=x rootflags=subvol=@ rw\n    module_path: boot():/initramfs-linux-lts.img\n' > "$dest/boot/limine.conf"
@@ -667,8 +667,15 @@ repo_urls_are_demiarch() {
 }
 
 brand_is_demiarch() {
-  ! grep -rIn 'Demiarch' "$repo/.." --exclude-dir=.git --exclude-dir=fixtures \
-    | grep -v 'run-desktop-tests.sh\|Demiarch-test\|Demiarch-0\.' | grep -q .
+  local matches
+  matches=$(grep -rIn 'Demiarch' "$repo/.." --exclude-dir=.git --exclude-dir=fixtures \
+      --exclude-dir=__pycache__ \
+    | grep -vE '^.*/core/tests/run-desktop-tests\.sh:' \
+    | grep -vE 'Demiarch-([0-9]+\.[0-9]+\.[0-9]+|%s|\$\{pinned_release#v\}|X\.Y\.Z)\.tar\.gz(\.sha256)?' \
+    | grep -vE '^.*/core/tests/[^:]+:[0-9]+:.*Demiarch-(test|9\.9\.9|staging)(/|\.tar\.gz|,|"$|$)' \
+    | grep -vE '^.*/(core/packages/nvim/config/lua/configs/chrome\.lua|core/tests/test-nvim-mode-573\.py):[0-9]+:.*Demiarch(Status|StatusMuted|StatusHint|ModeStandard|ModeVim|Modified|Tab|TabSel|TabModified|TabClose|TabSelClose)([^A-Za-z0-9_]|$)' \
+    || true)
+  [[ -z $matches ]]
 }
 
 rules_cover_everyday_apps() {
@@ -797,7 +804,7 @@ ly_replaces_sddm() {
   modules=$(desktop_profile_modules floating; desktop_profile_modules tiling)
   [[ $modules == *ly* && $modules != *sddm* ]] || return 1
   [[ -f $repo/packages/ly.conf && ! -f $repo/packages/sddm.conf ]] || return 1
-  [[ $(module_get ly repo) == ly ]] || return 1
+  [[ $(module_get ly repo) == "ly python-cairo" ]] || return 1
   [[ $(module_get ly services) == "ly@tty2.service" ]] || return 1
   [[ $(module_get ly setup) == desktop_ly_setup ]] || return 1
   [[ -f $repo/packages/ly/config.ini ]] || return 1
@@ -836,9 +843,15 @@ brave_is_the_browser() {
   grep -q 'eimadpbcbfnmbkopoojfekhnkhdbieeh' "$repo/packages/browser/extensions.json" || return 1
   grep -q 'browser/extensions.json' "$repo/lib/desktop.sh" || return 1
   # Nothing in the browser setup leans on sudo rules.
-  # Comment lines (such as the sudo timestamp note in lib/common.sh) are not sudo rules.
-  ! grep -Rns 'NOPASSWD\|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" \
-    | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | grep -q . || return 1
+  # Comment lines (such as the sudo timestamp note in lib/common.sh) and the two
+  # installer wheel sudoers lines in lib/install-system.sh are not browser sudo rules.
+  local sudo_matches
+  sudo_matches=$(grep -RnsE 'NOPASSWD|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" \
+    | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' \
+    | grep -vE "^.*/lib/install-system\.sh:[0-9]+:echo '%wheel ALL=\(ALL:ALL\) ALL' > /etc/sudoers\.d/10-wheel$" \
+    | grep -vE "^.*/lib/install-system\.sh:[0-9]+:chmod 440 /etc/sudoers\.d/10-wheel$" \
+    || true)
+  [[ -z $sudo_matches ]] || return 1
   ! grep -q '^[^#]*sudo' "$repo/desktops/shared/hypr/wallpaper.sh"
 }
 
@@ -1368,6 +1381,19 @@ check "/etc/os-release says demiArch and keeps ID=arch" os_release_is_demiarch
 check "demiarch_codename reads core/CODENAME (Munitus), trimmed or empty" codename_is_read
 check "/etc/os-release codename fallbacks, replaced VERSION_ID/VERSION_CODENAME" os_release_codename_fallbacks
 check "no user-facing text still says Demiarch" brand_is_demiarch
+
+# The brand check must still fail on a user-facing Demiarch, and must not depend on
+# grep -q closing the pipe early under pipefail (#696).
+brand_check_catches_user_facing_text() {
+  local plant=$repo/tests/.brand-plant-696.txt status=0
+  printf 'Welcome to Demiarch\n' > "$plant"
+  brand_is_demiarch && status=1
+  rm -f "$plant"
+  (( status == 0 )) || return 1
+  brand_is_demiarch
+}
+check "brand check fails on user-facing Demiarch and ignores the pipe race (#696)" \
+  brand_check_catches_user_facing_text
 check "every repo URL points at berition/demiArch" repo_urls_are_demiarch
 check "the loading screen is installed, first in autostart, with ways out" loading_screen_wired
 check "the loading screen fades when ready or at the timeout, and can be turned off" loading_screen_works
@@ -1793,7 +1819,15 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=config, XDG_RUNTIME_DIR=tmp,
                PATH=bindir + os.pathsep + os.environ["PATH"], WINDOW_CALLS=log)
     launched = []
-    scope = {"os": os, "config_home": lambda: config, "_spawn_detached": launched.append}
+    # The dA button dismisses the tray menu, then starts the command detached.
+    class Bar:
+        def _launch_bar_cmd(self, cmd):
+            launched.append(cmd)
+
+    scope = {
+        "os": os, "config_home": lambda: config,
+        "_spawn_detached": launched.append, "self": Bar(),
+    }
     handler = eval(compile(ast.Expression(handlers[0]), "demiarch-bar.py", "eval"), scope)
     handler()
     settings = os.path.join(config, "hypr", "settings.sh")
