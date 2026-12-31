@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# title: Cursor Trails
+# summary: Inspect optional cursor trail presets
+# order: 58
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch cursor-trails                 show whether cursor trails are on
+#   demiarch cursor-trails status [--json]
+#   demiarch cursor-trails list [--json]
+#   demiarch cursor-trails show PRESET [--json]
+#   demiarch cursor-trails validate NAME|PATH [--json]
+#   demiarch cursor-trails preview PRESET [--json]
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+helper=$here/../desktops/shared/hypr/cursor_trails.py
+
+[[ -f $helper ]] || { echo "cursor-trails: cursor_trails.py is missing" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "cursor-trails: python3 is missing" >&2; exit 1; }
+exec python3 -B "$helper" "$@"
