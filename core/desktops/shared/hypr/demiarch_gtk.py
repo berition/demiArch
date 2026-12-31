@@ -2667,7 +2667,6 @@ class FloatingPopupPlacer:
             GLib.timeout_add(250, self._safety_reveal)
         if window is not None:
             panel_timing_log(wm_class, "window_built", anchor=anchor)
-            window.connect("map", lambda *_: panel_timing_log(self.wm_class, "mapped", anchor=self.anchor))
             window.connect("size-allocate", self._on_size_allocate)
             window.connect("destroy", self._on_destroy)
             if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -2727,6 +2726,8 @@ class FloatingPopupPlacer:
             return
         previous = self._last_alloc
         self._last_alloc = size
+        if previous is None:
+            panel_timing_log(self.wm_class, "mapped", anchor=self.anchor, size=size)
         popup_debug_log("placer", "signal", signal="size-allocate", wm_class=self.wm_class,
                         alloc=size, placed_once=self._placed_once)
         # The open handler already placed the first size. Later growth is re-anchored once.
