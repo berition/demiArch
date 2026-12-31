@@ -179,10 +179,11 @@ install anywhere else.
 
 ## Preview an Advanced disk layout
 
-The Advanced disk planner previews an installation into **unallocated space**
-while keeping existing partitions. Use `--dry-run` to preview the layout without
-writing anything. **Without `--dry-run`, Advanced mode installs demiArch** into
-free space on an existing GPT disk. Back up important data first. The normal
+The Advanced installer can install demiArch into **unallocated space** or reuse
+partitions you choose on an existing GPT disk. Partitions you don't select are
+not touched. Use `--dry-run` to preview the layout without writing anything.
+**Without `--dry-run`, Advanced mode installs demiArch**, including formatting
+the partitions you chose to format. Back up important data first. The normal
 installer remains the default.
 
 To preview and then install a root partition with a new dedicated 1 GiB EFI
@@ -199,10 +200,88 @@ If other systems are found, it also asks you to type `understood`. It refuses
 `--yes` and other attempts to skip confirmation. Right before writing, it reads
 the disks again and stops if anything changed since the review.
 
-For now, actual installations refuse a separate `/home` partition, swap
-partitions, and blank disks. Dry runs can still preview those layouts and
-explain why they cannot be installed. This installer mode has not yet been
-tested with a live installation.
+Advanced mode still refuses to install onto **blank disks**. It needs an
+existing GPT partition table. A dry run can preview a blank disk and explains
+why it cannot be installed there.
+
+### Use existing partitions
+
+To use a partition that already exists, add a line to `disk.plan` naming the
+partition itself, followed by `format` or `keep`:
+
+```text
+<mount point>  <partition>  format
+<mount point>  <partition>  keep
+```
+
+- `format` erases everything on that partition. You can use it for `/`, `/home`
+  and `swap`.
+- `keep` **never formats** the partition. You can use it for `/home` and `swap`.
+- Root (`/`) must always be a new partition or an existing one marked `format`,
+  and must be at least 20,000,000,000 bytes (20 GB).
+
+Replace the device names in these examples with your own, which you can find
+with `lsblk -o NAME,SIZE,FSTYPE,LABEL`.
+
+**Install into free space and keep your `/home`.** This creates root in
+unallocated space on `/dev/sda` and mounts `/dev/sda3` as `/home` without
+formatting it:
+
+```text
+/      /dev/sda   rest
+/home  /dev/sda3  keep
+```
+
+To create a new `/home` instead, name the whole disk and a size, such as
+`/home /dev/sda 40GiB`.
+
+**Reuse an old root partition.** This erases `/dev/sda2` and installs demiArch
+there. A new EFI system partition is still created in free space on the same
+disk, so that disk needs at least 1 GiB of unallocated space:
+
+```text
+/  /dev/sda2  format
+```
+
+**Use swap.** This keeps an existing swap partition:
+
+```text
+/     /dev/sda   40GiB
+swap  /dev/sda4  keep
+```
+
+To create a new swap partition in free space, use `swap /dev/sda 4GiB`.
+To erase and recreate swap on `/dev/sda4`, use `swap /dev/sda4 format`.
+
+The preview shows every existing partition with its device, size, filesystem
+and label, and marks it **format (erases)**, **keep (not formatted)** or
+**not touched**.
+
+### Confirm erasing a partition
+
+Before writing anything, the installer asks separately about **each existing
+partition marked `format`**. It shows the device, size, filesystem and label,
+for example:
+
+```text
+/dev/sda2 (40.0 GiB, ext4, label 'OldRoot') WILL BE ERASED
+```
+
+Type that partition's device name, such as `/dev/sda2`, to erase it. Typing
+anything else, or pressing Enter, cancels the installation without changing your
+drives. Partitions marked `keep` don't need this confirmation because they are
+not formatted.
+
+### What happens to a kept `/home`
+
+Use the same username as before to reuse your old user folder. If that folder
+belongs to a different numeric user ID (UID) than your new account, the
+installer prints a warning and leaves ownership unchanged. Whether to change
+ownership afterwards is up to you.
+
+With a desktop profile, existing desktop configuration files that need to be
+replaced are moved to `~/.local/state/demiarch/backups`. The desktop installer
+does not delete files from a kept `/home`.
 
 From a copy of the repository on the Arch ISO, start the interactive preview:
 
@@ -215,8 +294,8 @@ systems. Choose **Install alongside using free space**, which suggests the
 largest suitable free region, or **Choose partitions manually** to pick free
 regions yourself. Then choose the root size and, if you want, a separate
 `/home` and swap partition. Review every change before exiting. **Back to
-editing** lets you change your choices. Selecting existing partitions is not
-available yet. Add `--plain` to answer one question at a time without the
+editing** lets you change your choices. To use existing partitions, write a plan file and
+pass it with `--plan`. Add `--plain` to answer one question at a time without the
 full-screen pages; this is also the fallback when those pages are unavailable.
 
 To describe the layout yourself, you can instead create a file named `disk.plan`:
@@ -237,13 +316,17 @@ tables requires root access.
 ### Advanced plan details
 
 - The file is plain data. Blank lines and lines beginning with `#` are ignored.
-  Each entry has a mount point, a whole disk (or a `/dev/disk/by-*` alias), and
-  a size in `MiB` or `GiB`, or `rest`.
+  Each entry for a new partition has a mount point, a whole disk (or a
+  `/dev/disk/by-*` alias), and a size in `MiB` or `GiB`, or `rest`.
+  An entry for an existing partition names the partition and ends in `format`
+  or `keep`, with no additional options.
+- A kept `/home` must contain ext4, btrfs or xfs. A kept `swap` partition must
+  already contain swap. Formatted `/` and `/home` partitions become Btrfs.
 - `/` is required and must be at least 20,000,000,000 bytes. A new 1 GiB EFI
   system partition at `/boot` is added automatically on the same disk.
-  Optional new `/home` and `swap` partitions must each be at least 1 GiB.
-- An optional fourth field, such as `start=4194304`, chooses the starting
-  sector. Otherwise the planner uses the largest free region that fits the
+  New `/home` and `swap` partitions must each be at least 1 GiB.
+- An optional fourth field on a new-partition line, such as `start=4194304`,
+  chooses the starting sector. Otherwise the planner uses the largest free region that fits the
   requested partitions. New partitions are aligned to 1 MiB.
 - Example with another internal disk:
 
@@ -256,8 +339,12 @@ tables requires root access.
 - The preview requires 64-bit UEFI and internal GPT disks, or a completely
   empty disk for a new GPT. It refuses mounted or otherwise busy disks, USB
   and removable disks, read-only disks, and the live installer media.
-- Selecting existing partitions, reusing an EFI system partition, and
-  encryption are not available in this preview.
+- Selected existing partitions are refused if they are mounted or selected more
+  than once. The installer also refuses to use EFI system partitions, Microsoft
+  reserved and Windows recovery partitions, BIOS boot partitions, and encrypted,
+  LVM or RAID partitions. It checks selected partitions again before writing
+  and, when new partitions are added, after adding them, before formatting.
+- Reusing an EFI system partition and encryption are not available.
 - A valid preview exits with 0; an invalid plan exits with a nonzero status.
   An actual installation always requires the typed confirmation described above,
   and refuses `--yes`.

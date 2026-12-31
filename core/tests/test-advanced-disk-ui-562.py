@@ -111,6 +111,9 @@ class AdvancedDiskUITests(unittest.TestCase):
         self.assertIn("/dev/sda6 -> / ", out)
         self.assertIn("/dev/sda7 -> /home (Btrfs, defaults)", out)
         self.assertIn("swap: /dev/sda8", out)
+        initial = out.split("How should demiArch use the free space?")[0]
+        self.assertIn("/dev/sda3 — not touched, 10.0 GiB, ntfs, label Windows", initial)
+        self.assertIn("/dev/sda3: not touched, 10737418240 bytes, ntfs, label Windows", out)
 
     def test_manual_free_space_on_multiple_disks(self):
         self.disk.load("multi")
@@ -201,6 +204,54 @@ class AdvancedDiskUITests(unittest.TestCase):
         out = self.flow(["1"], args=["--advanced", "--dry-run", "--no-tui", "--yes"], success=False)
         self.assertIn("input ended", out)
 
+    def test_existing_partition_actions_in_guided_and_plain_previews(self):
+        # Interactive menus create free-space plans; saved plans can also select
+        # existing partitions. Render such a plan through both preview modes.
+        d = self.disk
+        d.load("multi")
+        planner.existing_layout(d.cfg)
+        d.dev("/dev/sda3")["label"] = None
+        d.cfg["blkid"]["/dev/sda3"].pop("LABEL", None)
+        review = d.valid("\n".join(["/ /dev/sda1 format", "/home /dev/sda2 keep",
+                                    "swap /dev/sda3 format", ""]))
+        source = d.base / "review"
+        source.write_text(review)
+        screen = d.base / "screen"
+        keys = d.base / "keys"
+        keys.write_text("\n" * 30)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DEMIARCH_")}
+        env.update(DEMIARCH_TUI_IN=str(keys), DEMIARCH_TUI_OUT=str(screen),
+                   DEMIARCH_TUI_ROWS="200", DEMIARCH_TUI_COLS="200", TMPDIR=str(self.tmp),
+                   TERM="xterm")
+        script = (
+            'set -euo pipefail; source "$1/advanced-disks.sh"; source "$1/advanced-disks-ui.sh"; '
+            'AUI_GUIDED=$2; if (( AUI_GUIDED )); then source "$1/wizard.sh"; '
+            'WIZ_STEPS=(Disks Layout Review); wiz_init; trap wiz_leave EXIT; fi; '
+            'aui_show "Review the disk plan" "$(< "$3")"'
+        )
+        expected = [
+            "/dev/sda1: format (erases) -> / (Btrfs), 26843545600 bytes, ext4, label OldRoot",
+            "/dev/sda2: keep (not formatted) -> /home",
+            "4294967296 bytes, ext4, label Home",
+            "/dev/sda3: format (erases) -> swap (swap), 2147483648 bytes, swap, no label",
+            "/dev/sda4: not touched, 2147483648 bytes, ntfs, label Windows",
+        ]
+        for guided in ("0", "1"):
+            with self.subTest(guided=guided):
+                result = subprocess.run(
+                    ["bash", "-c", script, "bash", str(planner.INSTALLER.parent / "lib"),
+                     guided, str(source)], env=env, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                out = result.stdout if guided == "0" else screen.read_text(errors="replace")
+                out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
+                if guided == "1":
+                    # Join lines wrapped by the full-screen panel.
+                    out = " ".join(line.split("│")[1].strip()
+                                   for line in out.splitlines() if line.count("│") >= 2)
+                for line in expected:
+                    self.assertIn(line, out)
+
     def test_guided_smoke(self):
         d = self.disk
         d.load("dual")
@@ -237,6 +288,8 @@ class AdvancedDiskUITests(unittest.TestCase):
         self.assertIn("(suggested)", all_frames)
         self.assertIn("Create:", all_frames)
         self.assertIn("Untouched:", all_frames)
+        self.assertIn("/dev/sda3 — not touched", all_frames)
+        self.assertIn("/dev/sda3: not touched", all_frames)
         self.assertIn("Back to editing", frames[-1])
         self.assertIn(EXIT, stdout.splitlines()[-1:])
         self.assertIn("?1049l", screen.read_text(errors="replace"))

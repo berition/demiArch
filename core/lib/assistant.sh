@@ -108,6 +108,10 @@ assistant_remove_flag() {
     echo "would remove $flag"
     return 0
   fi
+  if [[ ${DEMIARCH_KEPT_HOME:-} == 1 ]]; then
+    managed_backup "$flag" || die "could not back up $flag"
+    return 0
+  fi
   rm -f -- "$flag"
 }
 
