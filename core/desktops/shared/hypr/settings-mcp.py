@@ -12,6 +12,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 import settings_adapters as adapters  # noqa: E402
+import mcp_system  # noqa: E402
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
@@ -185,6 +186,45 @@ def build_server(allow_writes=False):
     @server.tool(name="get_setting", description="Read one setting by Hyprland key or page/setting id.")
     def get_setting(key: str, detail: bool = False) -> str:
         return text_result(tools.get_setting(key, detail))
+
+    from mcp.types import ToolAnnotations
+
+    annotations = ToolAnnotations(
+        read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+
+    def system_read(name):
+        return text_result(mcp_system.SystemReader().call(name))
+
+    @server.tool(
+        name="get_system_info", annotations=annotations,
+        description="Read demiArch, kernel and Hyprland versions, graphics, displays, locale and "
+                    "installed components. Personal identifiers are removed.")
+    def get_system_info() -> str:
+        return system_read("get_system_info")
+
+    @server.tool(
+        name="get_displays", annotations=annotations,
+        description="Read the display layout: resolution, refresh rate, scale, position and rotation.")
+    def get_displays() -> str:
+        return system_read("get_displays")
+
+    @server.tool(
+        name="get_wallpaper_theme", annotations=annotations,
+        description="Read the wallpaper rotation mode, color scheme and generated theme colors.")
+    def get_wallpaper_theme() -> str:
+        return system_read("get_wallpaper_theme")
+
+    @server.tool(
+        name="get_sound", annotations=annotations,
+        description="Read the number of sound inputs and outputs and the default volume and mute state.")
+    def get_sound() -> str:
+        return system_read("get_sound")
+
+    @server.tool(
+        name="get_network", annotations=annotations,
+        description="Read network connection status. Network names and addresses are not returned.")
+    def get_network() -> str:
+        return system_read("get_network")
 
     if allow_writes is not True:
         return server
