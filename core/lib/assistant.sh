@@ -70,6 +70,24 @@ assistant_pkg_installed() {
   pacman -Q -- "$1" >/dev/null 2>&1
 }
 
+assistant_launcher_entry() {
+  local home
+  home=$(config_home)
+  printf '%s/.local/share/applications/demiarch-local-assistant.desktop' "$home"
+}
+
+# The launcher entry is always present; opening it checks whether the assistant is on.
+assistant_link_launcher() {
+  local dest source
+  dest=$(assistant_launcher_entry)
+  source=$DEMIARCH_ROOT/packages/local-assistant/demiarch-local-assistant.desktop
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would add the local AI assistant to the app launcher"
+    return 0
+  fi
+  managed_link "$source" "$dest"
+}
+
 # assistant_write_flag MODEL
 assistant_write_flag() {
   local model=$1 flag
@@ -127,6 +145,15 @@ desktop_local_assistant_setup() {
         repo_install "$pkg" && assistant_record_add "$pkg" || warn "could not install $pkg; Ollama runs on the CPU"
       fi
     fi
+    if ! assistant_pkg_installed python-mcp; then
+      if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+        echo "would install python-mcp for the local AI assistant"
+      elif repo_install python-mcp; then
+        assistant_record_add python-mcp || warn "could not record that python-mcp was installed" || true
+      else
+        warn "could not install python-mcp; settings tools are unavailable" || true
+      fi
+    fi
   fi
   if assistant_system_ollama_enabled; then
     echo "the system Ollama service is enabled, so the assistant uses it"
@@ -148,6 +175,7 @@ assistant_sync() {
   local profile
   profile=$(state_get DEMIARCH_PROFILE 2>/dev/null || true)
   [[ $profile == none ]] && return 0
+  assistant_link_launcher || warn "could not add the local AI assistant to the app launcher" || true
   if [[ $(assistant_wanted) == yes ]]; then
     module_install local-assistant || true
   else

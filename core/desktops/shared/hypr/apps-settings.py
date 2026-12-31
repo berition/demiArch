@@ -29,6 +29,7 @@ private 0600 Unix socket and sudo's own askpass pipe, never through arguments, t
 environment, files or logs. While a change runs, the card shows a pulsing progress bar.
 
   apps-settings.py                          the Apps window
+  apps-settings.py --focus assistant        the Apps window scrolled to Local AI assistant
   apps-settings.py --dump                   print the app states as JSON (no display needed)
   apps-settings.py --askpass-ipc [PROMPT]   SUDO_ASKPASS helper used by the Apps window
 """
@@ -487,6 +488,7 @@ class AppsSettings:
         dg.style(desc, "demiarch-empty")
         card.pack_start(desc, False, False, 0)
         self.controls.extend([switch, uninstall])
+        self.assistant_entry = card
         return card
 
     def sync_assistant_switch(self, active):
@@ -1227,6 +1229,13 @@ class AppsSettings:
 
 
 def main(argv):
+    focus_assistant = False
+    if "--focus" in argv[1:]:
+        idx = argv.index("--focus")
+        if argv[idx + 1:] != ["assistant"]:
+            print("apps-settings.py: usage: apps-settings.py --focus assistant", file=sys.stderr)
+            return 2
+        focus_assistant = True
     if "--dump" in argv[1:]:
         print(json.dumps(read_status(), indent=2))
         return 0
@@ -1248,6 +1257,8 @@ def main(argv):
     dg.init()
     app = AppsSettings(dg, Gtk, GLib)
     app.win.show_all()
+    if focus_assistant:
+        app.scroll_widget_into_view(app.assistant_entry, focus=app.assistant_switch)
     Gtk.main()
     return 0
 
