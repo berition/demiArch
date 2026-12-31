@@ -243,8 +243,13 @@ class SettingsShell:
         split.pack_start(side, False, False, 0)
 
         self.stack = Gtk.Stack()
+        self.stack.set_homogeneous(False)
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        split.pack_start(self.stack, True, True, 0)
+        self.stack_scroll = Gtk.ScrolledWindow()
+        self.stack_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.stack_scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        self.stack_scroll.add(self.stack)
+        split.pack_start(self.stack_scroll, True, True, 0)
 
         for category, items in CATEGORIES:
             head = Gtk.ListBoxRow()
@@ -270,6 +275,7 @@ class SettingsShell:
         self.search = self._search_module.SearchUI(self, sys.modules[__name__], split, side)
 
         self.show_page(start_page or CATEGORIES[0][1][0][0])
+        self.win.connect("delete-event", self.on_delete_event)
         self.win.connect("destroy", self.on_destroy)
 
     def build_page(self, page):
@@ -300,6 +306,8 @@ class SettingsShell:
             host.content.pack_start(scroll, True, True, 0)
             return host, None
 
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(12)
         title = Gtk.Label(label=page_title(page), xalign=0)
@@ -308,6 +316,7 @@ class SettingsShell:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         dg.style(card, "demiarch-card")
         note = Gtk.Label(label="This page still opens in its own window.", xalign=0)
+        note.set_line_wrap(True)
         dg.style(note, "demiarch-empty")
         card.pack_start(note, False, False, 0)
         buttons = Gtk.Box(spacing=8)
@@ -317,7 +326,8 @@ class SettingsShell:
             buttons.pack_start(button, False, False, 0)
         card.pack_start(buttons, False, False, 0)
         box.pack_start(card, False, False, 0)
-        return box, None
+        scroll.add(box)
+        return scroll, None
 
     def build_updates_page(self):
         host = self.dg.EmbeddedSettingsPage(self.win)
@@ -390,8 +400,15 @@ class SettingsShell:
             return False
         return self.search.jump(entry)
 
+    def on_delete_event(self, *_args):
+        # Closing while a page holds an unconfirmed preview (Displays) reverts it immediately.
+        self.revert_pending()
+        return False
+
     def on_destroy(self, *_args):
         # Embedded panels run their own "destroy" cleanup through the host.
+        if getattr(self, "stack", None) is not None:
+            self.stack.destroy()
         self.cleaned = True
         self.search.cleanup()
 

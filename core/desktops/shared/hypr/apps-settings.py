@@ -327,6 +327,9 @@ class AppsSettings:
         self.auth_app = None
         self.auth_attempts = 0
         self.auth_cancelled = False
+        self.assistant_switch = None
+        self.assistant_enabled = False
+        self._syncing_assistant = False
         self.pulse_source = 0
         self.pulse_count = 0
         self.proc = None
@@ -414,6 +417,8 @@ class AppsSettings:
         switch.set_active(enabled)
         switch.set_valign(Gtk.Align.CENTER)
         switch.connect("notify::active", self.on_assistant_toggled)
+        self.assistant_switch = switch
+        self.assistant_enabled = bool(enabled)
         group.pack_start(switch, False, False, 0)
         head.pack_end(group, False, False, 0)
         uninstall = Gtk.Button(label="Uninstall")
@@ -484,8 +489,19 @@ class AppsSettings:
         self.controls.extend([switch, uninstall])
         return card
 
+    def sync_assistant_switch(self, active):
+        """Set the assistant switch to match real state without re-triggering on_assistant_toggled."""
+        sw = getattr(self, "assistant_switch", None)
+        if sw is None or bool(sw.get_active()) == bool(active):
+            return
+        self._syncing_assistant = True
+        try:
+            sw.set_active(bool(active))
+        finally:
+            self._syncing_assistant = False
+
     def on_assistant_toggled(self, switch, _param):
-        if self.busy:
+        if self.busy or self._syncing_assistant:
             return
         self.run_assistant("on" if switch.get_active() else "off")
 
@@ -508,30 +524,61 @@ class AppsSettings:
         self.hide_assistant_confirm()
         self.run_assistant("uninstall", yes=True, delete_models=delete_models)
 
-    def scroll_widget_into_view(self, widget):
-        """Scroll the Apps list so widget and its buttons are inside the visible area."""
+    def scroll_widget_into_view(self, widget, focus=None):
+        """Scroll the Apps list so widget and its buttons are inside the visible area.
+
+        Newly shown widgets (assistant confirm, inline password box) start unallocated at
+        (0, 0), so translating their coordinates before size-allocate would jump the
+        vadjustment to 0. Wait for a real allocation first, and defer focus until then.
+        """
+        if self.closed or widget is None:
+            return
+
         def do_scroll():
-            if self.closed or widget is None:
+            if self.closed or widget is None or not widget.get_visible():
+                return False
+            alloc = widget.get_allocation()
+            if not widget.get_mapped() or alloc.height <= 1 or alloc.y < 0:
                 return False
             scroll = self.dg.scrolled_ancestor(widget)
             if scroll is None:
                 return False
             child = scroll.get_child()
-            if child is None:
+            content = child.get_child() if isinstance(child, self.Gtk.Viewport) else child
+            if content is None:
                 return False
-            top = widget.translate_coordinates(child, 0, 0)
-            bottom = widget.translate_coordinates(child, 0, widget.get_allocated_height())
-            if top is None or bottom is None:
+            top = widget.translate_coordinates(content, 0, 0)
+            bottom = widget.translate_coordinates(content, 0, alloc.height)
+            if top is None or bottom is None or (top[1] == 0 and bottom[1] <= 1):
                 return False
             adj = scroll.get_vadjustment()
             page = adj.get_page_size()
             value = adj.get_value()
+            upper = adj.get_upper()
             if bottom[1] > value + page:
-                adj.set_value(min(bottom[1] - page, max(0, adj.get_upper() - page)))
+                adj.set_value(min(bottom[1] - page + 8, max(0, upper - page)))
             elif top[1] < value:
                 adj.set_value(max(0, top[1]))
+            if focus is not None and focus.get_visible() and focus.get_sensitive():
+                saved = adj.get_value()
+                focus.grab_focus()
+                if abs(adj.get_value() - saved) > 1:
+                    adj.set_value(saved)
             return False
-        self.GLib.idle_add(do_scroll)
+
+        alloc = widget.get_allocation()
+        if widget.get_mapped() and alloc.height > 1 and alloc.y >= 0:
+            self.GLib.idle_add(do_scroll, priority=self.GLib.PRIORITY_LOW)
+            return
+
+        hid = [None]
+        def on_alloc(_w, a):
+            if a.height > 1 and a.y >= 0:
+                if hid[0] is not None:
+                    widget.disconnect(hid[0])
+                    hid[0] = None
+                self.GLib.idle_add(do_scroll, priority=self.GLib.PRIORITY_LOW)
+        hid[0] = widget.connect("size-allocate", on_alloc)
 
     def run_assistant(self, action, yes=False, delete_models=False):
         if self.busy:
@@ -618,6 +665,8 @@ class AppsSettings:
         if self.closed:
             return False
         self.reload()
+        if cancelled or rc != 0:
+            self.sync_assistant_switch(self.assistant_enabled)
         if cancelled:
             self.win.set_status("Authentication cancelled; the local AI assistant was not changed")
             return False
@@ -784,9 +833,12 @@ class AppsSettings:
         return card
 
     def set_controls_sensitive(self, sensitive):
-        self.refresh_btn.set_sensitive(sensitive)
-        for control in self.controls:
-            control.set_sensitive(sensitive)
+        # Disabling a focused control near the bottom would otherwise move focus to the top
+        # and make the ScrolledWindow jump back to the start of the list.
+        with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.list_box)):
+            self.refresh_btn.set_sensitive(sensitive)
+            for control in self.controls:
+                control.set_sensitive(sensitive)
 
     # ── actions ──────────────────────────────────────────────────────────────────────
     def on_refresh(self, _btn=None):
@@ -962,12 +1014,13 @@ class AppsSettings:
         row["auth_box"].show_all()
         if self.auth_attempts <= 1:
             row["auth_error"].hide()
-        entry.grab_focus()
-        if app_id == "assistant":
+        if self.auth_attempts > 1:
+            self.win.set_status("Incorrect password. Try again or press Cancel.", error=True)
+        elif app_id == "assistant":
             self.win.set_status("Password needed for the local AI assistant")
-            self.scroll_widget_into_view(row["auth_box"])
         else:
             self.win.set_status(f"Password needed for {self.app_name(app_id)}")
+        self.scroll_widget_into_view(row["auth_box"], focus=entry)
         return False
 
     def hide_inline_auth(self):
@@ -1014,6 +1067,7 @@ class AppsSettings:
             prow["progress_label"].set_text(
                 self.PROGRESS_TEXT[self.active_action].format(name=self.app_name(app_id))
             )
+        self.win.set_status("Checking password…")
         respond(True, password)
         password = ""
 
@@ -1021,9 +1075,17 @@ class AppsSettings:
         respond = self.auth_respond
         if respond is None:
             return
+        app_id = self.auth_app or self.active_app
         self.auth_respond = None
         self.auth_cancelled = True
         self.hide_inline_auth()
+        if app_id == "assistant":
+            self.sync_assistant_switch(self.assistant_enabled)
+            self.win.set_status("Authentication cancelled; the local AI assistant was not changed")
+        elif app_id:
+            self.win.set_status(f"Authentication cancelled; {self.app_name(app_id)} was not changed")
+        else:
+            self.win.set_status("Authentication cancelled")
         respond(False)
 
     def on_destroy(self, *_args):

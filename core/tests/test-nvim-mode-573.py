@@ -106,8 +106,8 @@ def static_checks():
         check("static: lazy-lock.json is valid JSON", False, str(err))
     if lock_ok:
         check("static: lazy-lock.json is valid JSON", True)
-    check("static: lazy.nvim stays at 306a055",
-          lock.get("lazy.nvim", {}).get("commit", "").startswith("306a055"),
+    check("static: lazy.nvim stays at bd97f99",
+          lock.get("lazy.nvim", {}).get("commit", "").startswith("bd97f99"),
           lock.get("lazy.nvim", {}).get("commit", "missing"))
     missing = [p for p in NEW_PLUGINS if not re.fullmatch(r"[0-9a-f]{40}", lock.get(p, {}).get("commit", ""))]
     check("static: lazy-lock.json pins all 6 new plugins", not missing, "missing: " + ", ".join(missing))
