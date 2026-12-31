@@ -4,6 +4,7 @@
 import copy
 import importlib.util
 import json
+import re
 import os
 import re
 import shutil
@@ -110,7 +111,7 @@ def mock_main():
             partpath = diskpath + ("p" if diskpath[-1].isdigit() else "") + str(number)
             start, size = int(fields["start"]), int(fields["size"])
             entry = {"node": partpath, "start": start, "size": size, "type": fields["type"],
-                     "uuid": str(uuid.UUID(int=100 + number))}
+                     "uuid": str(uuid.UUID(int=100 + number)), "name": fields.get("name", "")}
             table.setdefault("partitions", []).append(entry)
             child = copy.deepcopy(disk)
             child.pop("children", None)
@@ -139,6 +140,23 @@ def mock_main():
         save()
         return
 
+    if name == "sfdisk" and len(args) == 4 and args[0] == "--part-label":
+        record()
+        if cfg.get("fail") == "sfdisk-part-label":
+            sys.exit(1)
+        diskpath, number, label = args[1], int(args[2]), args[3]
+        disk = find(diskpath)
+        node = diskpath + ("p" if diskpath[-1].isdigit() else "") + str(number)
+        hit = [e for e in cfg["sfdisk"][diskpath]["partitiontable"]["partitions"] if e["node"] == node]
+        if not hit:
+            sys.exit(1)
+        hit[0]["name"] = label
+        for child in disk.get("children", []):
+            if child["path"] == node:
+                child["partlabel"] = label
+        save()
+        return
+
     if name == "sfdisk" and len(args) == 3 and args[0] == "--delete":
         record()
         if cfg.get("fail") == "sfdisk-delete":
@@ -160,6 +178,10 @@ def mock_main():
             f.truncate(disk["size"])
             helper.write_gpt(f, disk, table)
         save()
+        return
+
+    if name in ("blockdev", "sync"):
+        record()
         return
 
     record()
@@ -314,12 +336,13 @@ class AdvancedExecutorTests(unittest.TestCase):
         esp = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
         linux = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
         script = (
-            f'2 : start=4196352, size=2097152, type={esp}, name="demiArch ESP"\n'
-            f'3 : start=6293504, size=52428800, type={linux}, name="demiArch root"\n')
+            f'2 : start=4196352, size=2097152, type={esp}, name="demiarch-RUNID-esp"\n'
+            f'3 : start=6293504, size=52428800, type={linux}, name="demiarch-RUNID-root"\n')
         opts = "noatime,compress=zstd"
         expected = [
             ["sfdisk", "--append", "--wipe", "never", "--wipe-partitions", "never", "/dev/sda", script],
             ["udevadm", "settle"],
+            ["blockdev", "--flushbufs", "/dev/sda"],
             ["wipefs", "--all", "--force", "/dev/sda2"],
             ["mkfs.fat", "-F", "32", "-n", "DEMIARCH", "/dev/sda2"],
             ["wipefs", "--all", "--force", "/dev/sda3"],
@@ -337,7 +360,17 @@ class AdvancedExecutorTests(unittest.TestCase):
             ["mount", "--mkdir", "-o", opts + ",subvol=@pkg", "/dev/sda3", "/mnt/var/cache/pacman/pkg"],
             ["mount", "--mkdir", "-o", opts + ",subvol=@snapshots", "/dev/sda3", "/mnt/.snapshots"],
             ["mount", "--mkdir", "/dev/sda2", "/mnt/boot"],
+            # A finished install renames its partitions to their neutral role names.
+            ["sfdisk", "--part-label", "/dev/sda", "2", "demiArch ESP"],
+            ["sfdisk", "--part-label", "/dev/sda", "3", "demiArch root"],
+            ["blockdev", "--flushbufs", "/dev/sda"],
+            ["udevadm", "settle"],
         ]
+        append = next(c for c in self.writes if c[:2] == ["sfdisk", "--append"])
+        runids = set(re.findall(r'name="demiarch-([0-9a-f]{8})-', append[-1]))
+        self.assertEqual(len(runids), 1, append)
+        expected = [c[:-1] + [c[-1].replace("RUNID", runids.pop())] if c[:2] == ["sfdisk", "--append"] else c
+                    for c in expected]
         self.assertEqual(self.writes, expected)
         for c in self.commands:
             self.assertNotIn(c[0], ["swapoff", "vgchange", "mdadm", "sgdisk", "parted"])
@@ -611,7 +644,7 @@ class AdvancedExecutorTests(unittest.TestCase):
                             self.assertIn("Nothing on your drives was changed.", r.stderr)
                         else:
                             self.assertEqual([c[0] for c in self.writes],
-                                             ["sfdisk", "udevadm", "wipefs", "sfdisk", "udevadm"], self.out)
+                                             ["sfdisk", "udevadm", "blockdev", "wipefs", "sfdisk", "udevadm"], self.out)
                             self.assertEqual(self.deletes(),
                                              [["sfdisk", "--delete", "/dev/sda", "5"]], self.out)
 
@@ -658,10 +691,12 @@ PY
                 mentioned = set(re.findall(r"/dev/[A-Za-z0-9]+",
                                            " ".join(" ".join(c) for c in self.writes)))
                 self.assertFalse(mentioned & {"/dev/sda4", "/dev/sdb", "/dev/sdb1"}, self.writes)
-                appended = [c for c in self.writes if c[0] == "sfdisk"]
+                appended = [c for c in self.writes if c[:2] == ["sfdisk", "--append"]]
                 self.assertEqual(len(appended), 1)
                 self.assertEqual([line.split(":")[0].strip() for line in appended[0][-1].splitlines()],
                                  ["5"])
+                renames = [c for c in self.writes if c[:2] == ["sfdisk", "--part-label"]]
+                self.assertEqual(renames, [["sfdisk", "--part-label", "/dev/sda", "5", "demiArch ESP"]])
 
                 summaries = [line.split()[0] for line in r.stdout.splitlines()
                              if line.endswith("WILL BE ERASED")]
@@ -874,9 +909,155 @@ PY
         self.assertEqual(r.returncode, 0, self.out)
         self.assertFalse([c for c in self.commands if c[:2] == ["sfdisk", "--append"]], self.out)
         self.assertEqual(self.deletes(), [])
+        # The finished install renames the reused partitions to their neutral role names.
+        for part in before:
+            if str(part.get("name", "")).startswith("demiarch-"):
+                part["name"] = {"esp": "demiArch ESP", "root": "demiArch root"}[part["name"].rsplit("-", 1)[1]]
         self.assertEqual(self.partitions(), before)
         self.assertTrue((self.d.base / "system").exists())
         self.assertEqual(self.esp_state_files(), [])
+
+    def power_loss(self):
+        """Crash, then lose both state files, as after a hard power-off before they were synced."""
+        self.crash()
+        for f in self.esp_state_files():
+            f.unlink()
+        run_state = self.d.root / "run/demiarch-advanced/created"
+        if run_state.exists():
+            run_state.unlink()
+        self.assertEqual(self.esp_state_files(), [])
+        self.assertFalse(run_state.exists())
+        self.assertTrue(all(n.startswith("demiarch-") for n in self.names()[1:]), self.names())
+
+    def rename_nodes(self, mapping):
+        state = json.loads((self.d.base / "machine.json").read_text())
+        table = state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"]
+        disk = next(n for n in state["lsblk"]["blockdevices"] if n["path"] == "/dev/sda")
+        for entry in table:
+            if entry["node"] in mapping:
+                entry["name"] = mapping[entry["node"]]
+                for child in disk.get("children", []):
+                    if child["path"] == entry["node"]:
+                        child["partlabel"] = mapping[entry["node"]]
+        (self.d.base / "machine.json").write_text(json.dumps(state))
+        self.reload_machine()
+
+    def test_tags_detected_without_state_files(self):
+        self.power_loss()
+        r = self.run_exec(answers=["no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("left these partitions", r.stdout)
+        self.assertIn("/dev/sda2", r.stdout)
+        self.assertIn("/dev/sda3", r.stdout)
+        self.assertNotIn("not enough unallocated space", self.out)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(len(self.partitions()), 3)
+
+    def test_untagged_foreign_partition_is_never_a_leftover(self):
+        self.power_loss()
+        # The root partition lost its tag and now looks like a foreign partition.
+        self.rename_nodes({"/dev/sda3": "Linux filesystem"})
+        before = copy.deepcopy(self.partitions())
+        r = self.run_exec(answers=["remove", "remove leftovers", "understood", "/dev/sda"])
+        self.assertIn("left these partitions", r.stdout)
+        self.assertIn("PARTUUID", r.stdout)
+        listed = [l for l in r.stdout.splitlines() if "PARTUUID" in l]
+        self.assertEqual(len(listed), 1, r.stdout)
+        self.assertIn("/dev/sda2", listed[0])
+        self.assertEqual(self.deletes(), [["sfdisk", "--delete", "/dev/sda", "2"]], self.out)
+        after = self.partitions()
+        foreign = [e for e in before if e["node"] == "/dev/sda3"][0]
+        self.assertIn(foreign, after)
+        self.assertEqual(after[0], before[0])
+        for c in self.cleanup_wipes():
+            self.assertNotEqual(c[-1], "/dev/sda3")
+
+    def test_partitions_tagged_by_different_runs_are_not_mixed(self):
+        self.power_loss()
+        names = self.names()
+        other = "demiarch-0000abcd-root" if not names[2].startswith("demiarch-0000abcd") else "demiarch-0000abce-root"
+        self.rename_nodes({"/dev/sda3": other})
+        r = self.run_exec(answers=["remove", "remove leftovers", "understood", "/dev/sda"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("different unfinished Advanced runs", r.stderr)
+        self.assertNotIn("left these partitions", r.stdout)
+        self.assertEqual(self.deletes(), [], self.out)
+        self.assertEqual(self.cleanup_wipes(), [], self.out)
+        self.assertEqual(len(self.partitions()), 3)
+
+    def test_remove_from_tags_alone_then_clean_retry(self):
+        self.d.cfg["signatures"] = True
+        self.power_loss()
+        before_existing = copy.deepcopy(self.partitions()[0])
+        r = self.run_exec(answers=["remove", "remove leftovers", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        writes = self.writes
+        first = writes.index(["sfdisk", "--delete", "/dev/sda", "2"])
+        self.assertEqual(writes[first - 1:first + 5], [
+            ["wipefs", "-a", "--", "/dev/sda2"],
+            ["sfdisk", "--delete", "/dev/sda", "2"],
+            ["udevadm", "settle"],
+            ["wipefs", "-a", "--", "/dev/sda3"],
+            ["sfdisk", "--delete", "/dev/sda", "3"],
+            ["udevadm", "settle"],
+        ], self.out)
+        self.assertEqual(self.partitions()[0], before_existing)
+        # The retry formatted the new partitions again; it was not refused by a leftover signature.
+        self.assertNotIn("existing signature", self.out)
+        self.assertEqual(len(self.partitions()), 3)
+        self.assertEqual(self.names()[1:], ["demiArch ESP", "demiArch root"])
+
+    def test_reuse_from_tags_alone(self):
+        self.power_loss()
+        before = copy.deepcopy(self.partitions())
+        r = self.run_exec(answers=["reuse", "understood", "/dev/sda"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("left these partitions", r.stdout)
+        self.assertFalse([c for c in self.commands if c[:2] == ["sfdisk", "--append"]], self.out)
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual([e["uuid"] for e in self.partitions()], [e["uuid"] for e in before])
+        self.assertEqual(self.names(), [before[0].get("name", ""), "demiArch ESP", "demiArch root"])
+        self.assertTrue((self.d.base / "system").exists())
+
+    def test_tags_cleared_after_success(self):
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertEqual(self.names()[1:], ["demiArch ESP", "demiArch root"])
+        self.assertFalse(any(n.startswith("demiarch-") for n in self.names()))
+        # A later Advanced run does not offer the finished system's partitions as leftovers.
+        self.reload_machine()
+        r = self.run_exec(answers=["no"])
+        self.assertNotIn("left these partitions", r.stdout)
+
+    def test_table_flushed_before_mkfs(self):
+        r = self.run_exec()
+        self.assertEqual(r.returncode, 0, self.out)
+        cmds = self.commands
+        append = next(i for i, c in enumerate(cmds) if c[:2] == ["sfdisk", "--append"])
+        flush = next(i for i, c in enumerate(cmds) if c[:2] == ["blockdev", "--flushbufs"])
+        mkfs = next(i for i, c in enumerate(cmds) if c[0].startswith("mkfs"))
+        self.assertLess(append, flush)
+        self.assertLess(flush, mkfs)
+        self.assertIn('name="demiarch-', cmds[append][-1])
+
+    def set_names(self, roles):
+        """Rename the created partitions in the mock tables: roles maps role to a new name."""
+        state = json.loads((self.d.base / "machine.json").read_text())
+        table = state["sfdisk"]["/dev/sda"]["partitiontable"]["partitions"]
+        disk = next(n for n in state["lsblk"]["blockdevices"] if n["path"] == "/dev/sda")
+        for entry in table:
+            name = entry.get("name", "")
+            role = name.rsplit("-", 1)[-1]
+            if name.startswith("demiarch-") and role in roles:
+                entry["name"] = roles[role]
+                for child in disk.get("children", []):
+                    if child["path"] == entry["node"]:
+                        child["partlabel"] = roles[role]
+        (self.d.base / "machine.json").write_text(json.dumps(state))
+        self.reload_machine()
+
+    def names(self):
+        return [e.get("name", "") for e in self.partitions()]
 
     def test_mismatched_state_file_is_ignored(self):
         state = self.crash()
@@ -892,6 +1073,14 @@ PY
         run_state = self.d.root / "run/demiarch-advanced/created"
         if run_state.exists():
             run_state.unlink()
+        # The GPT tags still identify the leftovers on this disk, whatever the state file says.
+        r = self.run_exec(answers=["no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("left these partitions", r.stdout)
+        self.assertEqual(self.deletes(), [])
+        # Without the tags (a record from an older version), the mismatched state file is ignored.
+        self.reload_machine()
+        self.set_names({"esp": "demiArch ESP", "root": "demiArch root"})
         r = self.run_exec(answers=["no"])
         self.assertNotEqual(r.returncode, 0, self.out)
         self.assertIn("written for a different disk", r.stderr)

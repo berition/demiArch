@@ -27,6 +27,10 @@ AX_CREATED=()
 # Partitions left by an earlier Advanced run that this run reuses.
 AX_LEFT=()
 AX_LEFT_STATE=''
+# Set when the leftovers were found from their GPT partition names alone.
+AX_LEFT_TAGS=0
+# Short random id for this run, written into the GPT name of each partition it creates.
+AX_RUN_ID=''
 
 ax_log() {
   printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$AX_LOG" 2>/dev/null || true
@@ -369,6 +373,7 @@ ax_planned() {
 
 ax_append_partitions() {
   local disk m script size
+  ax_new_run_id
   for disk in "${AD_TARGETS[@]}"; do
     [[ ${AD_DISK["$disk.blank"]:-0} != 1 ]] || ax_fail "$disk has no partition table; Advanced mode does not write a new GPT"
     script=''
@@ -376,7 +381,7 @@ ax_append_partitions() {
       [[ ${AD_PLAN["$m.disk"]:-} == "$disk" ]] || continue
       [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
       size=$((AD_PLAN["$m.end"] - AD_PLAN["$m.start"]))
-      script+="${AD_PLAN["$m.number"]} : start=${AD_PLAN["$m.start"]}, size=$size, type=${AD_PLAN["$m.type"]}, name=\"${AD_PLAN["$m.name"]}\""$'\n'
+      script+="${AD_PLAN["$m.number"]} : start=${AD_PLAN["$m.start"]}, size=$size, type=${AD_PLAN["$m.type"]}, name=\"$(ax_tag_name "$m")\""$'\n'
     done
     [[ -n $script ]] || continue
     AX_WROTE=1
@@ -385,8 +390,84 @@ ax_append_partitions() {
     ax_done "added planned partitions to $disk"
   done
   udevadm settle >> "$AX_LOG" 2>&1 || true
+  # Flush the partition tables, which carry the run tags, to the disks before any mkfs,
+  # so a power loss during formatting still leaves the tags for the next run to find.
+  for disk in "${AD_TARGETS[@]}"; do
+    blockdev --flushbufs "$disk" >> "$AX_LOG" 2>&1 || ax_log "could not flush $disk"
+  done
   ax_settle_nodes
   ax_record_created
+}
+
+# GPT partition names that mark partitions created by an unfinished Advanced run:
+#   demiarch-<runid>-<role>   runid: 8 hex digits, one per run; role: esp, root, home or swap
+# The GPT keeps them even when the new filesystems were never synced. A successful install
+# renames the partitions to their neutral role names ("demiArch ESP", "demiArch root", ...).
+ax_new_run_id() {
+  local id=''
+  [[ -n $AX_RUN_ID ]] && return 0
+  id=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+  [[ $id =~ ^[0-9a-f]{8}$ ]] || id=$(printf '%08x' "$(( (RANDOM << 15 | RANDOM) & 0xffffffff ))")
+  AX_RUN_ID=$id
+}
+
+ax_tag_role() {
+  case $1 in
+    /boot) printf 'esp' ;;
+    /) printf 'root' ;;
+    /home) printf 'home' ;;
+    swap) printf 'swap' ;;
+    *) printf 'part' ;;
+  esac
+}
+
+ax_role_mount() {
+  case $1 in
+    esp) printf '/boot' ;;
+    root) printf '/' ;;
+    home) printf '/home' ;;
+    swap) printf 'swap' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+ax_neutral_name() {
+  case $1 in
+    /boot) printf 'demiArch ESP' ;;
+    /) printf 'demiArch root' ;;
+    /home) printf 'demiArch home' ;;
+    swap) printf 'demiArch swap' ;;
+    *) printf 'demiArch' ;;
+  esac
+}
+
+ax_tag_name() {
+  ax_new_run_id
+  printf 'demiarch-%s-%s' "$AX_RUN_ID" "$(ax_tag_role "$1")"
+}
+
+# Rename the partitions of a finished install to their neutral role names, so a later
+# Advanced run never offers them as leftovers. A failure here is reported, not fatal:
+# the install itself has finished.
+ax_clear_tags() {
+  local line uuid disk role start size type name failed=0
+  for line in "${AX_CREATED[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    ax_find_partuuid "$uuid" || continue
+    name=$(ax_neutral_name "$role")
+    if sfdisk --part-label "$disk" "$AX_FOUND_NUM" "$name" >> "$AX_LOG" 2>&1; then
+      ax_log "renamed $AX_FOUND_PART to $name"
+    else
+      failed=1
+      printf 'warning: could not rename %s to %s; a later Advanced run may offer it as a leftover.\n' "$AX_FOUND_PART" "$name" >&2
+      ax_log "could not rename $AX_FOUND_PART"
+    fi
+  done
+  for disk in "${AD_TARGETS[@]}"; do
+    blockdev --flushbufs "$disk" >> "$AX_LOG" 2>&1 || true
+  done
+  udevadm settle >> "$AX_LOG" 2>&1 || true
+  return $failed
 }
 
 # Wait briefly for the new partition device nodes.
@@ -986,7 +1067,11 @@ ax_remove_created() {
   # Refresh the disk list so the tables can be read.
   ax_probe_partitions_quiet || true
   local old=''
-  if [[ -n $AX_LEFT_OLD && -n $AX_LEFT_STATE ]]; then
+  if (( AX_LEFT_TAGS )); then
+    # Leftovers found from their GPT tags alone: every other partition on their disks
+    # existed independently of that run and must stay unchanged.
+    old=$AX_LEFT_OLD
+  elif [[ -n $AX_LEFT_OLD && -n $AX_LEFT_STATE ]]; then
     # Removing leftovers of an earlier run: use the partitions it recorded as existing.
     old=$(grep '^old ' -- "$AX_LEFT_STATE" || true)
   else
@@ -1172,11 +1257,79 @@ ax_find_leftovers() {
   return 0
 }
 
+# Find leftovers from the GPT partition names, which survive a power loss even when the
+# state files were never written. Only names demiarch-<8 hex>-<role> count, and only when
+# they all carry one run id. Untagged partitions and other names are never leftovers.
+# GPT partition names of a disk, as "partuuid name" lines. The name is last and may contain spaces.
+ax_table_names() {
+  local disk=$1
+  AX_NAMES=''
+  adv_run sfdisk --json "$disk"
+  (( AD_RC == 0 )) || return 1
+  adv_load_json "$AD_OUT" "the partition table of $disk"
+  local i=0 b
+  while [[ -n ${AD_JT[".partitiontable.partitions[$i]"]:-} ]]; do
+    b=".partitiontable.partitions[$i]"
+    AX_NAMES+="${AD_J["$b.uuid"]^^} ${AD_J["$b.name"]:-}"$'\n'
+    i=$((i + 1))
+  done
+}
+
+ax_find_tagged_leftovers() {
+  local disk num start size type uuid name runid role
+  local -a found=() runs=() ids=() disks=() old=()
+  AX_LEFT_TAGS=0
+  for disk in "${AD_TARGETS[@]}"; do
+    ax_table_entries "$disk" || continue
+    ax_table_names "$disk" || continue
+    while read -r num start size type uuid; do
+      [[ -n $uuid ]] || continue
+      name=$(awk -v u="${uuid^^}" '$1 == u { $1 = ""; sub(/^ /, ""); print; exit }' <<< "$AX_NAMES")
+      [[ $name =~ ^demiarch-([0-9a-f]{8})-(esp|root|home|swap|part)$ ]] || continue
+      runid=${BASH_REMATCH[1]} role=${BASH_REMATCH[2]}
+      found+=("${uuid^^} $disk $(ax_role_mount "$role") $start $size $type")
+      ids+=("${uuid^^}")
+      [[ " ${runs[*]} " == *" $runid "* ]] || runs+=("$runid")
+      [[ " ${disks[*]} " == *" $disk "* ]] || disks+=("$disk")
+    done <<< "$AX_ENTRIES"
+  done
+  (( ${#found[@]} )) || return 0
+  if (( ${#runs[@]} > 1 )); then
+    printf 'warning: partitions tagged by %s different unfinished Advanced runs were found (%s); they are not offered as leftovers. Remove them manually if they are not needed.\n' "${#runs[@]}" "${runs[*]}" >&2
+    return 0
+  fi
+  # Every leftover must still be where the table says, checked by PARTUUID.
+  for name in "${found[@]}"; do
+    read -r uuid disk role start size type <<< "$name"
+    if ! ax_find_partuuid "$uuid" || [[ $AX_FOUND_DISK != "$disk" || $AX_FOUND_START != "$start" \
+      || $AX_FOUND_SIZE != "$size" || ${AX_FOUND_TYPE^^} != "${type^^}" ]]; then
+      printf 'warning: ignoring the tagged partitions of an earlier Advanced run: the partition with PARTUUID %s is missing or changed.\n' "$uuid" >&2
+      return 0
+    fi
+  done
+  for disk in "${disks[@]}"; do
+    ax_table_entries "$disk" || continue
+    while read -r num start size type uuid; do
+      [[ -n $uuid ]] || continue
+      [[ " ${ids[*]} " == *" ${uuid^^} "* ]] && continue
+      old+=("old $disk ${uuid^^} $start $((start + size)) $type")
+    done <<< "$AX_ENTRIES"
+  done
+  AX_LEFT=("${found[@]}")
+  AX_LEFT_OLD=$(printf '%s\n' "${old[@]}")
+  AX_LEFT_STATE=''
+  AX_LEFT_TAGS=1
+  AX_CHECK_DISKS=("${disks[@]}")
+}
+
 # Offer to reuse or remove leftovers. Called after the target tables are read, before planning.
 ax_handle_leftovers() {
   local line uuid disk role start size type problem answer
   AX_TMP_LEFT=$(mktemp -d) || adv_die "cannot create a temporary directory"
-  ax_find_leftovers
+  ax_find_tagged_leftovers
+  if (( ! AX_LEFT_TAGS )); then
+    ax_find_leftovers
+  fi
   rm -rf -- "$AX_TMP_LEFT"
   (( ${#AX_LEFT[@]} )) || return 0
 
@@ -1319,7 +1472,7 @@ adv_execute() {
   elif [[ -n ${DEMIARCH_SYSROOT:-} ]]; then
     # A mock sysroot may only run with test doubles, never with the system disk tools.
     local tool resolved
-    local -a mock_tools=(lsblk blkid sfdisk wipefs mkfs.fat mkfs.btrfs mount umount btrfs udevadm)
+    local -a mock_tools=(lsblk blkid sfdisk wipefs mkfs.fat mkfs.btrfs mount umount btrfs udevadm blockdev)
     if [[ -n ${AD_PLAN["swap.part"]:-} && ${AD_PLAN["swap.action"]:-} != keep ]]; then
       mock_tools+=(mkswap)
     fi
@@ -1397,5 +1550,6 @@ adv_execute() {
 
   ax_prepare_system_install "$repo"
   install_system_after_mount
+  ax_clear_tags || true
   ax_forget_state
 }
