@@ -976,6 +976,15 @@ def trail_card(owner, dg):
                 if key == "fade":
                     slider.connect("format-value", lambda _scale, value: f"{int(round(value))} ms")
 
+            self.modified_row = Gtk.Box(spacing=8)
+            self.modified, self.reset = dg.modified_controls(
+                Gtk, False, "Reset cursor trails to defaults and turn them off", self.on_reset)
+            self.modified_row.pack_start(self.modified, False, False, 0)
+            self.modified_row.pack_start(self.reset, False, False, 0)
+            self.modified_row.set_no_show_all(True)
+            self.reset.get_accessible().set_name("Reset cursor trails")
+            card.pack_start(self.modified_row, False, False, 0)
+
             self.preview = Gtk.DrawingArea()
             self.preview.set_size_request(-1, 88)
             self.preview.get_accessible().set_name("Cursor trail preview")
@@ -1036,6 +1045,14 @@ def trail_card(owner, dg):
                 GLib.source_remove(self.pending_timer)
             self.pending_timer = GLib.timeout_add(180, self.flush)
 
+        def on_reset(self, _button):
+            if self.pending_timer:
+                GLib.source_remove(self.pending_timer)
+                self.pending_timer = 0
+            self.pending = {}
+            self.apply(["reset"])
+            self.refresh(force=True)
+
         def refresh(self, force=False):
             was = self.loading
             self.loading = True
@@ -1076,6 +1093,9 @@ def trail_card(owner, dg):
                     self.preset_items = choices
                 if state["preset"] is not None:
                     self.presets.set_active_id(state["preset"])
+                modified = ct.settings_modified(state, entries, preset)
+                self.modified_row.set_visible(modified)
+                dg.sync_modified_controls((self.modified, self.reset), modified)
                 notes = []
                 if state["enabled"] and state["reason"] in messages:
                     notes.append(messages[state["reason"]])

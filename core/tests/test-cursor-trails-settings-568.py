@@ -319,6 +319,67 @@ class CursorTrailSettingsTest(unittest.TestCase):
         self.assertIn("unknown preset", error["error"])
 
 
+    def effective(self):
+        saved = ct._saved(str(self.settings_path))
+        return saved, ct.effective_preset(ct.discover(self.env), saved["preset"], saved["overrides"])
+
+    def test_fresh_and_reset_config_use_ribbon_defaults(self):
+        for reset in (False, True):
+            with self.subTest(reset=reset):
+                if reset:
+                    self.ok("on")
+                    self.ok("config", "size", "14")
+                    self.ok("reset")
+                saved, preset = self.effective()
+                self.assertEqual(saved, {"version": 1, "enabled": False, "preset": "builtin:ribbon",
+                                         "fps": 30, "overrides": {}})
+                self.assertEqual(preset, {
+                    "version": 1, "name": "Soft Ribbon", "mode": "ribbon", "colors": "theme",
+                    "size": 9, "opacity": 0.4, "lifetime_ms": 330,
+                    "ribbon": {"length": 360, "start_width": 9, "taper": 1},
+                })
+                self.assertEqual(ct.validate(preset), preset)
+
+    def test_previous_overrides_match_new_ribbon_defaults(self):
+        fresh_saved, fresh = self.effective()
+        overrides = {"amount": 360, "fade": 330, "size": 9}
+        old = {"version": 1, "enabled": False, "preset": "builtin:ribbon",
+               "fps": 30, "overrides": overrides}
+        self.base_test.settings(old)
+        saved, preset = self.effective()
+        self.assertEqual((saved["enabled"], saved["preset"], saved["fps"]),
+                         (fresh_saved["enabled"], fresh_saved["preset"], fresh_saved["fps"]))
+        self.assertEqual(preset, fresh)
+        previous = ct.validate({
+            "version": 1, "name": "Soft Ribbon", "mode": "ribbon", "colors": "theme",
+            "size": 3, "opacity": 0.4, "lifetime_ms": 350,
+            "ribbon": {"length": 90, "start_width": 5, "taper": 1},
+        })
+        self.assertEqual(ct.apply_overrides(previous, overrides), fresh)
+
+    def test_modified_compares_with_shipped_defaults(self):
+        def modified():
+            entries = ct.discover(self.env)
+            state = ct.status(self.env, runtime=False)
+            preset = ct.effective_preset(entries, state["preset"], state.get("overrides", {}))
+            return ct.settings_modified(state, entries, preset)
+
+        self.assertFalse(modified())
+        self.assertFalse(self.settings_path.exists())
+        self.base_test.settings({"version": 1, "enabled": False, "preset": "builtin:ribbon",
+                                 "fps": 30, "overrides": {"amount": 360, "fade": 330, "size": 9}})
+        self.assertFalse(modified())
+        for command in (
+            ("on",), ("set", "particles"), ("config", "size", "5"),
+            ("config", "amount", "90"), ("config", "fade", "350"), ("config", "fps", "60"),
+        ):
+            with self.subTest(command=command):
+                self.ok("reset")
+                self.ok(*command)
+                self.assertTrue(modified())
+                self.ok("reset")
+                self.assertFalse(modified())
+
     def test_size_applies_to_default_ribbon(self):
         with mock.patch.dict(sys.modules, {"cursor_trails": ct}):
             import cursor_trails_daemon as daemon
@@ -331,7 +392,7 @@ class CursorTrailSettingsTest(unittest.TestCase):
                 return preset, state["items"][0]["width"], daemon.ribbon_geometry(state["items"], preset)[0]["width"]
 
             preset, simulated, rendered = ribbon()
-            self.assertEqual((preset["mode"], simulated, rendered), ("ribbon", 5, 5))
+            self.assertEqual((preset["mode"], simulated, rendered), ("ribbon", 9, 9))
             self.ok("on")
             self.ok("config", "size", "14")
             preset, simulated, rendered = ribbon()
@@ -340,7 +401,7 @@ class CursorTrailSettingsTest(unittest.TestCase):
                 self.assertEqual(daemon.load_config(self.env)["preset"]["ribbon"]["start_width"], 14)
             self.ok("config", "size", "default")
             preset, simulated, rendered = ribbon()
-            self.assertEqual((simulated, rendered), (5, 5))
+            self.assertEqual((simulated, rendered), (9, 9))
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

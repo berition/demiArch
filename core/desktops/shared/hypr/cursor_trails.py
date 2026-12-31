@@ -899,6 +899,19 @@ def apply_overrides(preset, overrides, root=None, sprite_fallback=False):
     return validate(out, root=root, sprite_fallback=sprite_fallback)
 
 
+def settings_modified(state, entries, preset):
+    """Compare effective cursor trail settings with the shipped defaults."""
+    base = default_settings()
+    entry = entries.get(base["preset"])
+    default = effective_preset(entries, base["preset"], base["overrides"]) if entry else None
+    return (
+        state["enabled"] != base["enabled"]
+        or state["preset"] != base["preset"]
+        or state["fps_limit"] != base["fps"]
+        or preset != default
+    )
+
+
 def effective_preset(entries, ident, overrides, sprite_fallback=False):
     if ident is None:
         raise TrailError("no usable preset")
