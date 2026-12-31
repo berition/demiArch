@@ -106,6 +106,11 @@ class Fixture(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.reader = mcp_system.SystemReader(self.root, self.home, self.core)
+        # The desktop mode comes from where ~/.config/hypr/mode.lua points when no choice is
+        # saved, as in Settings -> Windows.
+        mode_link = self.home / ".config/hypr/mode.lua"
+        mode_link.parent.mkdir(parents=True)
+        mode_link.symlink_to(self.core / "desktops/tiling/mode.lua")
 
     @staticmethod
     def write(base, name, content):

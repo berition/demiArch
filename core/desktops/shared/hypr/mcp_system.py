@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import desktop_mode
 import mcp_redact
 
 HERE = Path(__file__).resolve().parent
@@ -105,20 +106,9 @@ class SystemReader:
                 result.setdefault(key, value)
         return result
 
-    def desktop_mode(self, state):
-        mode = state.get("DEMIARCH_PROFILE", "")
-        if not mode:
-            try:
-                target = os.readlink(self.home / ".config/hypr/mode.lua")
-            except OSError:
-                target = ""
-            if "/desktops/floating/" in target or "/desktops/standard/" in target:
-                mode = "floating"
-            elif "/desktops/tiling/" in target or "/desktops/native/" in target:
-                mode = "tiling"
-        if mode == "standard":
-            mode = "floating"
-        return mode if mode in {"floating", "tiling", "none"} else None
+    def desktop_mode(self):
+        # The same source Settings -> Windows shows (desktop_mode.py).
+        return desktop_mode.current_mode(self.home)
 
     def hyprland_version(self):
         data = parse(self.run(["hyprctl", "version", "-j"]))
@@ -249,7 +239,7 @@ class SystemReader:
             "kernel": kernel,
             "hyprland": self.hyprland_version(),
             "session_type": session or None,
-            "desktop_mode": self.desktop_mode(state),
+            "desktop_mode": self.desktop_mode(),
             "gpus": self.gpus(),
             "displays": self.system_displays(),
             "locale": self.locale(),
