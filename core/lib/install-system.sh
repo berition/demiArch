@@ -47,6 +47,7 @@ pacman_conf_add_hookdir "$PACMAN_CONF" "$PACSTRAP_TMP/hooks/"
 # A failed pacstrap is tried again up to twice, after clearing unfinished downloads (*.part)
 # from the package caches, so a stale .part file cannot make every retry fail with HTTP 416 (#212).
 pacstrap_rc=0
+# shellcheck disable=SC2153 # set by the caller, not a misspelling
 hide_noconfirm_prompts pacstrap -C "$PACMAN_CONF" -K /mnt "${PACKAGES[@]}" || pacstrap_rc=$?
 for pacstrap_attempt in 1 2; do
   # Advanced mode never retries on its own; it stops and reports the failure.
@@ -70,6 +71,15 @@ fi
 pacman_conf_parallel_downloads /mnt/etc/pacman.conf
 
 # ───────────────────────────────────────────────────────────────────────────────────── fstab ──
+shared_esp=0
+if [[ ${ADVANCED_INSTALL:-} == 1 && ${ADVANCED_SHARED_ESP:-0} == 1 ]]; then
+  shared_esp=1
+  # shellcheck source=core/lib/shared-esp.sh
+  source "$REPOSITORY_DIRECTORY/core/lib/shared-esp.sh"
+  log "Mounting the shared EFI system partition"
+  shared_esp_mount /mnt || die "could not set up the shared EFI system partition"
+fi
+
 log "Generating fstab"
 # genfstab pins each subvolume by id as well as by name. Snapper rollbacks replace @ with a
 # subvolume that has a new id, so only the name is kept.
@@ -154,7 +164,11 @@ CHROOT
 
 # One initramfs build, after mkinitcpio.conf is set up. pacstrap held its own build back.
 log "Building initramfs"
-mkinitcpio_prepare_kernels /mnt
+if (( shared_esp )); then
+  se_presets /mnt 1 || die "could not prepare the kernels on the shared EFI system partition"
+else
+  mkinitcpio_prepare_kernels /mnt
+fi
 mkinitcpio_skip_fallback_presets /mnt
 mkinitcpio_conf_speedup /mnt/etc/mkinitcpio.conf
 arch-chroot /mnt mkinitcpio -P
@@ -206,6 +220,7 @@ chmod 644 /mnt/etc/demiarch/state.conf
 # limine.conf at the ESP root, where Limine finds it. A pacman hook redeploys the binary when
 # limine updates.
 log "Installing the Limine bootloader"
+# shellcheck disable=SC2153 # set by the caller, not a misspelling
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 MICROCODE_LINE=''
 # The fallback entry below uses the LTS kernel, for when an update leaves the main kernel
@@ -219,6 +234,37 @@ MICROCODE_LINE=''
 KERNEL_EXTRA=$(kernel_cmdline_extra)
 [[ -n $HW_MICROCODE ]] && MICROCODE_LINE="    module_path: boot():/${HW_MICROCODE}.img"
 
+if (( shared_esp )); then
+  shared_esp_bootloader /mnt || die "could not install Limine on the shared EFI system partition"
+  if [[ -n $HW_MICROCODE ]]; then
+    MICROCODE_LINE="    module_path: boot():/EFI/demiarch/$HW_MICROCODE.img"
+  fi
+{
+  echo "timeout: 5"
+  echo
+  echo "/dA - Standard"
+  echo "    protocol: linux"
+  echo "    path: boot():/EFI/demiarch/vmlinuz-linux"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/EFI/demiarch/initramfs-linux.img"
+  echo
+  echo "/dA - Fallback"
+  echo "    protocol: linux"
+  echo "    path: boot():/EFI/demiarch/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/EFI/demiarch/initramfs-linux-lts.img"
+  echo
+  echo "/dA - Recovery"
+  echo "    protocol: linux"
+  echo "    path: boot():/EFI/demiarch/vmlinuz-linux-lts"
+  echo "    cmdline: root=UUID=$ROOT_UUID rootflags=subvol=@ rw$KERNEL_EXTRA nomodeset systemd.unit=rescue.target"
+  [[ -n $MICROCODE_LINE ]] && echo "$MICROCODE_LINE"
+  echo "    module_path: boot():/EFI/demiarch/initramfs-linux-lts.img"
+} > /mnt/boot/EFI/demiarch/limine.conf
+
+else
 mkdir -p /mnt/boot/EFI/arch-limine /mnt/boot/EFI/BOOT
 cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/arch-limine/BOOTX64.EFI
 cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback path
@@ -248,6 +294,8 @@ cp /mnt/usr/share/limine/BOOTX64.EFI /mnt/boot/EFI/BOOT/BOOTX64.EFI   # fallback
   echo "    module_path: boot():/initramfs-linux-lts.img"
 } > /mnt/boot/limine.conf
 
+fi
+
 # Recovery boots rescue.target. The root account is locked below, and sulogin then refuses
 # the console, so rescue.service runs demiarch-rescue-shell: sulogin when root has a
 # password, otherwise the normal login prompt. Either way a password is asked for.
@@ -260,7 +308,19 @@ ExecStart=-/usr/local/bin/demiarch-rescue-shell
 DROPIN
 chmod 644 /mnt/etc/systemd/system/rescue.service.d/10-demiarch-rescue.conf
 
+# demiArch boots with Limine, but systemd-boot-random-seed.service runs whenever an
+# ESP is mounted. Mask it on every Limine install: on a shared ESP, bootctl would
+# write /loader/random-seed outside EFI/demiarch.
+systemctl --root=/mnt mask systemd-boot-random-seed.service \
+  || die "could not mask systemd-boot-random-seed.service"
+
 mkdir -p /mnt/etc/pacman.d/hooks
+if (( shared_esp )); then
+  # The shared update hooks were installed before the kernels were built.
+  shared_esp_register_efi "$BOOT_DISK" "$ESP_PART" \
+    || die "could not register a firmware boot entry for the shared EFI system partition; use the firmware boot menu to start the other system"
+else
+
 # One hook per copy, since a hook runs a single command.
 for place in arch-limine BOOT; do
   cat > "/mnt/etc/pacman.d/hooks/99-limine-${place,,}.hook" <<HOOK
@@ -284,6 +344,7 @@ efibootmgr --create --disk "$BOOT_DISK" --part "$ESP_PART" \
   --label "Arch Linux Limine Boot Loader" \
   --loader '\EFI\arch-limine\BOOTX64.EFI' --unicode \
   || warn "could not register a firmware boot entry; the fallback path should still boot"
+fi
 
 # ────────────────────────────────────────────────────────────────────────────────── password ──
 # The chosen password belongs to the new account, which can use sudo. The root account itself

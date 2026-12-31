@@ -181,6 +181,7 @@ standalone=(
   test-simple-install-regression-562
   test-advanced-disk-ui-562
   test-advanced-disk-exec-562
+  test-shared-esp-562
   test-vm-advanced-password-scrub
   test-vm-advanced-commands
 )

@@ -179,7 +179,7 @@ install anywhere else.
      | bash -s -- --version v0.1.23
    ```
 
-## Preview an Advanced disk layout
+## Install with an Advanced disk layout
 
 The Advanced installer can install demiArch into **unallocated space** or reuse
 partitions you choose on an existing GPT disk. Partitions you don't select are
@@ -295,12 +295,12 @@ The preview shows every existing partition with its device, size, filesystem
 and label, and marks it **format (erases)**, **keep (not formatted)** or
 **not touched**.
 
-### Preview sharing an existing EFI system partition
+### Install using a shared EFI system partition
 
 An EFI system partition (ESP) stores the files that start your operating
 systems. By default, demiArch creates a new, dedicated ESP for itself. If you
-want to check whether an existing ESP could be shared, add a line like this to
-`disk.plan` and run the planner with `--dry-run`:
+already use another operating system, such as Windows, you can install demiArch
+beside it and share its ESP. Write a plan like this in `disk.plan`:
 
 ```text
 /      /dev/sda   rest
@@ -308,16 +308,35 @@ want to check whether an existing ESP could be shared, add a line like this to
 ```
 
 Replace `/dev/sda1` with your existing ESP, on the same disk as root (`/`).
+First check the plan without changing anything:
+
+```sh
+sudo bash core/install.sh --advanced --dry-run --plan disk.plan
+```
+
 The check reads the partition without mounting or changing it. This requires
 `mdir` from the `mtools` package. The partition must be a GPT EFI system
 partition formatted as FAT32, have at least 512 MiB free, and not already
 contain `EFI/demiarch` in any combination of uppercase and lowercase letters.
-The preview lists the checks that passed or explains why the plan was refused.
+The installer explains which checks passed or why the plan was refused.
 
-**You can check a shared-ESP plan, but installing to a shared ESP is not
-available yet.** If you run the installer without `--dry-run`, it stops before
-changing your drives. To install now, remove the `share` line so the installer
-creates a new dedicated ESP.
+Then run the same command without `--dry-run`:
+
+```sh
+sudo bash core/install.sh --advanced --plan disk.plan
+```
+
+Review the plan and answer the confirmation questions. Back up important data
+first. If Windows uses BitLocker, save its recovery key before changing the
+boot settings.
+
+The installer never formats a shared ESP. It mounts the partition after
+installing the base system and puts its own boot loader, configuration, kernels,
+initramfs images and CPU microcode in `EFI/demiarch`. It leaves `EFI/Microsoft`,
+`EFI/BOOT` and the other existing files unchanged. System updates continue to
+use this directory. The installer adds demiArch first in the firmware boot
+menu and keeps the existing entries in their order, so you can still start your
+other system from that menu.
 
 ### Confirm erasing a partition
 

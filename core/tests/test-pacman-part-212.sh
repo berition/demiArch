@@ -125,8 +125,8 @@ fi
 out=$(bash -c 'source "$0/lib/snapshot.sh"; snapshot_mirrorlist_text 2026/12/22 2>/dev/null || snapshot_mirrorlist_text 2026-12-22' "$repo")
 l1=$(grep -n 'archive.archlinux.org' <<<"$out" | head -n1 | cut -d: -f1)
 l2=$(grep -n 'umea.archive.pkgbuild.com' <<<"$out" | head -n1 | cut -d: -f1)
-if [[ -n $l1 && -n $l2 ]] && (( l1 < l2 )); then
-  ok "ALA mirror list tries archive.archlinux.org before umea.archive.pkgbuild.com"
+if [[ -n $l1 && -z $l2 ]]; then
+  ok "ALA mirror list uses archive.archlinux.org and not umea.archive.pkgbuild.com"
 else
   bad "ALA mirror list order is wrong: $(paste -sd'|' <<<"$out")"
 fi

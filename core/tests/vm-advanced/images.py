@@ -8,7 +8,9 @@ files are written with fat32.py.
 
   images.py build SCENARIO WORKDIR [--nvme] [--format-root]
   images.py baseline WORKDIR          record the state before the install
-  images.py check WORKDIR             compare the state after the install
+  images.py check WORKDIR [--second-boot]
+                                     compare the state after the install; --second-boot
+                                     also compares the shared ESP with the previous check
   images.py baseline-nvram WORKDIR   update only the recorded NVRAM entries
   images.py check-unchanged WORKDIR  verify that a smoke boot changed no disk
   images.py preflight [TOOL...]      check that the required tools exist
@@ -312,10 +314,10 @@ def build_multi(work, nvme=False, format_root=False):
     }
 
 
-def build_dualboot(work, nvme=False, format_root=False):
+def build_dualboot(work, nvme=False, format_root=False, shared=False):
     d1 = os.path.join(work, "disk1.img")
     start = 2048
-    esp_sectors = sectors(260 * MiB)
+    esp_sectors = sectors(1024 * MiB) if shared else sectors(260 * MiB)
     msr_sectors = sectors(16 * MiB)
     ntfs_sectors = sectors(6 * GiB)
     linux_bytes = 22 * GiB if format_root else 6 * GiB
@@ -330,10 +332,22 @@ def build_dualboot(work, nvme=False, format_root=False):
         layout.append((num, start, count, code, name))
         start += count
     make_gpt(d1, 40 * GiB, layout)
-    make_fat_esp(d1, part_by_number(d1, 1), {
-        "/EFI/Microsoft/Boot/bootmgfw.efi": os.urandom(64 * 1024),
-        "/EFI/Boot/bootx64.efi": os.urandom(48 * 1024),
-    })
+    if not shared:
+        make_fat_esp(d1, part_by_number(d1, 1), {
+            "/EFI/Microsoft/Boot/bootmgfw.efi": os.urandom(64 * 1024),
+            "/EFI/Boot/bootx64.efi": os.urandom(48 * 1024),
+        })
+    if shared:
+        # Use fixed contents for the shared-ESP test.
+        make_fat_esp(d1, part_by_number(d1, 1), {
+            "/EFI/Microsoft/Boot/bootmgfw.efi": b"VM test: Windows Boot Manager" * 128,
+            "/EFI/BOOT/BOOTX64.EFI": b"VM test: fallback EFI loader" * 128,
+            "/EFI/Microsoft/Boot/BCD": b"VM test: Windows boot configuration",
+            "/limine.conf": b"# Another installation's Limine configuration",
+            "/amd-ucode.img": b"VM test: existing AMD microcode",
+            "/intel-ucode.img": b"VM test: existing Intel microcode",
+        })
+
     # The Microsoft reserved partition stays empty; the new image is already zero there.
     ntfs = part_by_number(d1, 3)
     mkntfs = find_tool("mkfs.ntfs") or find_tool("mkntfs")
@@ -356,8 +370,13 @@ def build_dualboot(work, nvme=False, format_root=False):
         plan = ["/  {disk1}  rest"]
         untouched = [["disk1", 1], ["disk1", 2], ["disk1", 3], ["disk1", 4]]
         formatted = []
+    if shared:
+        plan = ["/  {disk1}  rest", "/boot  {disk1}1  share"]
+        # The installer adds files under EFI/demiarch; check the shared ESP by file instead.
+        untouched = [part for part in untouched if part != ["disk1", 1]]
     return {
-        "scenario": "dualboot-format-root" if format_root else "dualboot",
+        "scenario": "dualboot-shared" if shared else ("dualboot-format-root" if format_root else "dualboot"),
+        "shared_esp": shared,
         "disks": [
             {"id": "disk1", "file": "disk1.img", "serial": "ADVDISK1", "bus": "virtio",
              "whole_untouched": False},
@@ -367,11 +386,15 @@ def build_dualboot(work, nvme=False, format_root=False):
         "kept_files": [],
         "esp": ["disk1", 1],
         "plan": plan,
-        "planned_added": {"disk1": ["demiArch ESP"] if format_root
+        "planned_added": {"disk1": ["demiArch root"] if shared else ["demiArch ESP"] if format_root
                           else ["demiArch ESP", "demiArch root"]},
         "windows_entry": {"label": "Windows Boot Manager", "disk": "disk1", "number": 1,
                           "loader": "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"},
     }
+
+
+def build_dualboot_shared(work, nvme=False, format_root=False):
+    return build_dualboot(work, nvme=nvme, format_root=format_root, shared=True)
 
 
 def build_blank(work, nvme=False, format_root=False):
@@ -384,7 +407,8 @@ def build_blank(work, nvme=False, format_root=False):
     return desc
 
 
-BUILDERS = {"multi": build_multi, "dualboot": build_dualboot, "blank": build_blank}
+BUILDERS = {"multi": build_multi, "dualboot": build_dualboot,
+            "dualboot-shared": build_dualboot_shared, "blank": build_blank}
 
 
 # NVRAM -----------------------------------------------------------------------
@@ -434,6 +458,35 @@ def nvram_boot_entries(path):
             entries.append((int(name[4:], 16), name, attrs, desc, devpath_text(dp)))
     entries.sort(key=lambda e: (order.index(e[0]) if e[0] in order else 999, e[0]))
     return [f"{n}{'*' if a & 1 else ' '} {desc}\t{dp}" for _, n, a, desc, dp in entries]
+
+
+def nvram_boot_order(path):
+    """Return the actual UEFI BootOrder values, which may reference absent entries."""
+    with open(path, "rb") as f:
+        d = f.read()
+    guid = bytes.fromhex("61dfe48bca93d211aa0d00e098032b8c")
+    result = []
+    for off, size in _stores(d):
+        p, end = off + 28, off + size
+        while p + 60 < end:
+            startid, state = struct.unpack_from("<HB", d, p)
+            if startid != 0x55AA:
+                break
+            namesz, datasz = struct.unpack_from("<II", d, p + 36)
+            name = d[p + 60:p + 60 + namesz].decode("utf-16le", "replace").rstrip("\0")
+            data = d[p + 60 + namesz:p + 60 + namesz + datasz]
+            if name == "BootOrder" and d[p + 44:p + 60] == guid:
+                result = ([f"{n:04X}" for n in struct.unpack(f"<{len(data) // 2}H", data)]
+                          if state == 0x3F else [])
+            nxt = (p + 60 + namesz + datasz + 3) & ~3
+            if nxt <= p:
+                break
+            p = nxt
+    return result
+
+
+def parse_fat_listing(lines):
+    return {path: digest for digest, path in (line.split("  ", 1) for line in (lines or []))}
 
 
 def devpath_text(dp):
@@ -543,6 +596,8 @@ def snapshot(work, desc, initial=False):
     vars_path = os.path.join(work, "vars.fd")
     if os.path.exists(vars_path):
         snap["nvram"] = nvram_boot_entries(vars_path)
+        if desc.get("shared_esp"):
+            snap["boot_order"] = nvram_boot_order(vars_path)
     return snap
 
 
@@ -561,10 +616,14 @@ def cmd_baseline(work):
             print(f"baseline nvram: {line}")
 
 
-def cmd_check(work):
+def cmd_check(work, second_boot=False):
     desc = load_desc(work)
     with open(os.path.join(work, "baseline.json")) as f:
         before = json.load(f)
+    first_boot = None
+    if second_boot:
+        with open(os.path.join(work, "after.json")) as f:
+            first_boot = parse_fat_listing(json.load(f)["esp"])
     after = snapshot(work, desc)
     with open(os.path.join(work, "after.json"), "w") as f:
         json.dump(after, f, indent=2)
@@ -602,7 +661,43 @@ def cmd_check(work):
     for key, digest in before["files"].items():
         report(after["files"].get(key) == digest and digest is not None,
                f"kept file {key} unchanged ({digest})")
-    if before["esp"] is not None:
+    if before["esp"] is not None and desc.get("shared_esp"):
+        old_files = parse_fat_listing(before["esp"])
+        new_files = parse_fat_listing(after["esp"])
+        report(bool(old_files), "shared ESP baseline contains pre-existing files")
+        for name, digest in old_files.items():
+            report(name in new_files, f"shared ESP pre-existing entry {name} still exists")
+            report(name in new_files and new_files[name] == digest,
+                   f"shared ESP pre-existing entry {name} unchanged (sha256 before {digest}, after {new_files.get(name)})")
+        for name in ("/EFI/Microsoft/Boot/bootmgfw.efi", "/EFI/BOOT/BOOTX64.EFI"):
+            report(name in old_files and old_files[name] != "-", f"shared ESP baseline contains {name}")
+        report("/EFI/demiarch/" in new_files, "shared ESP EFI/demiarch exists")
+        for name in ("BOOTX64.EFI", "limine.conf", "vmlinuz-linux", "vmlinuz-linux-lts",
+                     "initramfs-linux.img", "initramfs-linux-lts.img", "amd-ucode.img", "intel-ucode.img"):
+            path = "/EFI/demiarch/" + name
+            report(path in new_files and new_files[path] not in ("-", hashlib.sha256(b"").hexdigest()),
+                   f"shared ESP contains {path}")
+        extra = [name for name in new_files if name not in old_files
+                 and name != "/EFI/demiarch/" and not name.startswith("/EFI/demiarch/")]
+        report(not extra, f"shared ESP has no new entries outside EFI/demiarch ({sorted(extra)})")
+        if first_boot is not None:
+            def outside(files):
+                return {name: digest for name, digest in files.items()
+                        if name != "/EFI/demiarch/" and not name.startswith("/EFI/demiarch/")}
+            first_outside, second_outside = outside(first_boot), outside(new_files)
+            changed = sorted(name for name in set(first_outside) | set(second_outside)
+                             if name not in first_outside or name not in second_outside
+                             or first_outside[name] != second_outside[name])
+            report(not changed,
+                   f"shared ESP unchanged outside EFI/demiarch across both installed boots ({changed})")
+        old_order = before.get("boot_order", [])
+        new_order = after.get("boot_order", [])
+        report(bool(old_order) and all(n in new_order for n in old_order),
+               f"BootOrder retains original entries (before {old_order}, after {new_order})")
+        current = after.get("nvram") or []
+        for line in before.get("nvram") or []:
+            report(line in current, f"original firmware boot entry unchanged: {line[:8]}")
+    elif before["esp"] is not None:
         report(after["esp"] == before["esp"], "existing ESP files unchanged")
     for key, old in before.get("formatted", {}).items():
         new = after.get("formatted", {}).get(key)
@@ -617,10 +712,21 @@ def cmd_check(work):
     esps = [e["uuid"].lower() for disk_id, info in after["disks"].items()
             for num, e in info["entries"].items()
             if num not in before["disks"][disk_id]["entries"] and e["name"] == "demiArch ESP"]
-    report(any(nvram_label(line) == "Arch Linux Limine Boot Loader"
-               and any(uuid in line.lower() for uuid in esps)
-               for line in (after["nvram"] or [])),
-           "NVRAM entry for the new demiArch ESP exists")
+    if desc.get("shared_esp"):
+        disk_id, number = desc["esp"]
+        shared = after["disks"][disk_id]["entries"].get(str(number), {})
+        loader = "file(" + chr(92) + "EFI" + chr(92) + "demiarch" + chr(92) + "BOOTX64.EFI)"
+        report(bool(shared) and any(
+            nvram_label(line) == "Arch Linux Limine Boot Loader"
+            and shared["uuid"].lower() in line.lower()
+            and loader.lower() in line.lower()
+            for line in (after["nvram"] or [])),
+            "NVRAM entry for demiArch on the shared ESP exists")
+    else:
+        report(any(nvram_label(line) == "Arch Linux Limine Boot Loader"
+                   and any(uuid in line.lower() for uuid in esps)
+                   for line in (after["nvram"] or [])),
+               "NVRAM entry for the new demiArch ESP exists")
     return 1 if failures else 0
 
 
@@ -731,6 +837,8 @@ def main(argv):
         with open(path) as f:
             snap = json.load(f)
         snap["nvram"] = nvram_boot_entries(os.path.join(work, "vars.fd"))
+        if load_desc(work).get("shared_esp"):
+            snap["boot_order"] = nvram_boot_order(os.path.join(work, "vars.fd"))
         with open(path, "w") as f:
             json.dump(snap, f, indent=2)
         for line in snap["nvram"]:
@@ -757,7 +865,9 @@ def main(argv):
         cmd_baseline(argv[2])
         return 0
     if cmd == "check":
-        return cmd_check(argv[2])
+        if len(argv) > 3 and argv[3] != "--second-boot":
+            die(f"unknown check option {argv[3]}")
+        return cmd_check(argv[2], second_boot=len(argv) > 3)
     if cmd == "boot-entry":
         for line in nvram_boot_entries(os.path.join(argv[2], "vars.fd")):
             print(line)

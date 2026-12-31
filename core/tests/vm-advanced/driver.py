@@ -28,13 +28,14 @@ SCENARIOS = {
     "blank": ("blank", []),
     "dualboot": ("dualboot", []),
     "dualboot-format-root": ("dualboot", ["--format-root"]),
+    "dualboot-shared": ("dualboot-shared", []),
 }
 MARKER = ".demiarch-vm-advanced"
 ACTIVE = os.path.join("/tmp", f"demiarch-vm-advanced-{os.getuid()}.lock")
 DISK_FILES = ["disk1.img", "disk2.img", "disk3.img", "vars.fd", "boot", "control"]
 OWNED = DISK_FILES + [
     "scenario.json", "baseline.json", "after.json", "plan", "status.json", "run.log",
-    "serial-nvram.log", "serial-live.log", "serial-installed.log", "qemu.log",
+    "serial-nvram.log", "serial-live.log", "serial-installed.log", "serial-installed-first.log", "qemu.log",
 ]
 OVMF = [
     ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
@@ -512,7 +513,7 @@ def render_plan(run, desc, disks):
 
 
 def expected_prompts(run, desc, disks):
-    mount_order = {"/": 0, "/home": 1, "swap": 2}
+    mount_order = {"/boot": 0, "/": 1, "/home": 2, "swap": 3}
     targets = []
     for line in sorted(desc["plan"], key=lambda x: mount_order[x.split()[0]]):
         disk = disks[re.match(r"\{(disk\d+)\}", line.split()[1]).group(1)]
@@ -601,12 +602,19 @@ def enable_serial(desc, disks, password):
         lines.append("root=" + shlex.quote(part_name(disks[disk_id], number)))
     else:
         lines.append("root=$(label_part 'demiArch root')")
+    if desc.get("shared_esp"):
+        disk_id, number = desc["esp"]
+        esp_line = "esp=" + shlex.quote(part_name(disks[disk_id], number))
+        config = "/mnt/boot/EFI/demiarch/limine.conf"
+    else:
+        esp_line = "esp=$(label_part 'demiArch ESP')"
+        config = "/mnt/boot/limine.conf"
     lines += [
-        "esp=$(label_part 'demiArch ESP')",
+        esp_line,
         'mount -o subvol=@ "$root" /mnt',
         'mount "$esp" /mnt/boot',
-        r"""sed -i -e '/^[[:space:]]*cmdline:/ s|$| console=tty0 console=ttyS0,115200|' -e 's/^timeout:.*/timeout: 1/' /mnt/boot/limine.conf""",
-        "[[ $(grep -c 'console=ttyS0' /mnt/boot/limine.conf) == 3 ]]",
+        f"""sed -i -e '/^[[:space:]]*cmdline:/ s|$| console=tty0 console=ttyS0,115200|' -e 's/^timeout:.*/timeout: 1/' {config}""",
+        f"[[ $(grep -c 'console=ttyS0' {config}) == 3 ]]",
         "mkdir -p /mnt/etc/systemd/system/getty.target.wants",
         "ln -sf /usr/lib/systemd/system/serial-getty@.service "
         "/mnt/etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service",
@@ -674,6 +682,35 @@ def check_fstab(run, vm, desc):
                    f"active: {', '.join(mounted) or 'none'})")
 
 
+def shared_guest_snapshot(vm, desc, disks):
+    """Read the shared ESP read-only and record file hashes and firmware order."""
+    disk_id, number = desc["esp"]
+    part = shlex.quote(part_name(disks[disk_id], number))
+    command = f"""mkdir -p /mnt/shared-check
+mount -o ro {part} /mnt/shared-check
+printf '\nVM%sSHARED begin\n' ''
+find /mnt/shared-check -type d -printf 'D %p\n' | LC_ALL=C sort
+find /mnt/shared-check -type f -exec sha256sum {{}} + | LC_ALL=C sort
+efibootmgr
+umount /mnt/shared-check
+printf '\nVM%sSHARED end\n' ''
+""" 
+    out = vm.command(command, 300)
+    m = re.search(r"^VMSHARED begin\n(.*?)^VMSHARED end$", out, re.M | re.S)
+    if m is None:
+        raise Failure("could not read the shared ESP")
+    files, directories, order = {}, [], []
+    for line in m.group(1).splitlines():
+        if line.startswith("D /mnt/shared-check"):
+            directories.append(line[len("D /mnt/shared-check"):] or "/")
+        h = re.fullmatch(r"([0-9a-f]{64})  /mnt/shared-check(/.*)", line)
+        if h:
+            files[h.group(2)] = h.group(1)
+        if line.startswith("BootOrder:"):
+            order = [n.strip().upper() for n in line.split(":", 1)[1].split(",") if n.strip()]
+    return {"files": files, "directories": directories, "order": order}
+
+
 def workflow(run, fw):
     a, work = run.args, run.work
     run.stage("building images")
@@ -733,12 +770,31 @@ def workflow(run, fw):
                        "Windows Boot Manager persisted across the second live boot")
         return
 
+    shared_before = None
+    if desc.get("shared_esp"):
+        shared_before = shared_guest_snapshot(vm, desc, disks)
+        write(os.path.join(work, "shared-before.json"), json.dumps(shared_before, indent=2))
+
     password = secrets.token_hex(12)
     run.secrets.append(password)
     run.stage("preparing the live ISO and installing")
     vm.command(PREPARE_INSTALL_SCRIPT, 900)
     run.result(True, "keyring initialized and repository copied into the guest")
     install(run, vm, desc, disks, password)
+    if shared_before is not None:
+        shared_after = shared_guest_snapshot(vm, desc, disks)
+        write(os.path.join(work, "shared-after.json"), json.dumps(shared_after, indent=2))
+        old, new = shared_before["files"], shared_after["files"]
+        run.result(bool(old) and all(new.get(k) == v for k, v in old.items()),
+                   "shared ESP: sha256 of every pre-existing file is unchanged")
+        run.result("/EFI/demiarch" in shared_after["directories"],
+                   "shared ESP: EFI/demiarch exists")
+        run.result(bool(shared_before["order"]) and
+                   all(n in shared_after["order"] for n in shared_before["order"]),
+                   "shared ESP: BootOrder retains all original entries")
+        run.result(all(k.startswith("/EFI/demiarch/") for k in new if k not in old),
+                   "shared ESP: new files are only under EFI/demiarch")
+
     run.stage("enabling serial login in the installed system")
     vm.command(enable_serial(desc, disks, password), 300)
     run.result(True, "serial console and test root login enabled in the installed system")
@@ -754,7 +810,8 @@ def workflow(run, fw):
     vm.login(password)
     run.result(True, "installed system booted standalone and root logged in over serial")
     entries = log_efi(run, vm.command("efibootmgr -v", 300))
-    run.result(any(e.startswith(LIMINE) and "\\efi\\arch-limine\\bootx64.efi" in e.lower()
+    loader = "efi" + chr(92) + ("demiarch" if desc.get("shared_esp") else "arch-limine") + chr(92) + "bootx64.efi"
+    run.result(any(e.startswith(LIMINE) and loader in e.lower()
                    for e in entries.values()),
                "installed system: demiArch boot entry exists")
     baseline = read_json(os.path.join(work, "baseline.json"))
@@ -779,6 +836,20 @@ def workflow(run, fw):
     stop_vm(run)
     run.stage("checking disks after the standalone boot")
     run.images("check", work)
+
+    if desc.get("shared_esp"):
+        run.stage("booting the installed system a second time")
+        # Keep the first installed boot's serial log for diagnosis.
+        shutil.copyfile(os.path.join(work, "serial-installed.log"),
+                        os.path.join(work, "serial-installed-first.log"))
+        run.vm = vm = VM(run, "installed", desc, fw)
+        vm.login(password)
+        run.result(True, "installed system booted a second time and root logged in over serial")
+        vm.command("systemctl is-system-running --wait >/dev/null || true; sync", 300)
+        vm.poweroff()
+        stop_vm(run)
+        run.stage("checking disks after the second standalone boot")
+        run.images("check", work, "--second-boot")
 
 
 def read_active():

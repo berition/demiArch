@@ -24,6 +24,7 @@ core/tests/run-vm-install-advanced.sh --iso demiarch.iso --scenario multi-nvme -
 | `multi-nvme` | The same as `multi`, with the second disk attached as NVMe |
 | `blank` | Install onto a completely blank first disk, which gets a new GPT; the other disks must stay unchanged |
 | `dualboot` | Install into free space beside an existing EFI system partition and a simulated Windows boot entry |
+| `dualboot-shared` | Install into free space while sharing a 1 GiB Windows-style ESP; existing ESP files must stay unchanged; demiArch is added first and the existing boot entries keep their order |
 | `dualboot-format-root` | The same layout, but format the existing Linux partition as the new root |
 
 Options:

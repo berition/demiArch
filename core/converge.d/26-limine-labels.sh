@@ -24,6 +24,14 @@ source "$DEMIARCH_ROOT/lib/packages.sh"
 
 dest=${DEMIARCH_DESTDIR:-}
 boot=$dest/boot
+images=$boot
+limine_path=
+limine_candidates=("$boot/limine.conf" "$boot/limine/limine.conf")
+if [[ -e $dest/etc/demiarch/shared-esp ]]; then
+  images=$boot/EFI/demiarch
+  limine_path=/EFI/demiarch
+  limine_candidates=("$images/limine.conf")
+fi
 dry=${DEMIARCH_DRY_RUN:-}
 
 # put_file SOURCE DEST MODE: DEST gets SOURCE, unless it already matches. A symlink at DEST
@@ -70,9 +78,32 @@ install_rescue() {
   rm -f "$conf_tmp"
 }
 
+# demiArch boots with Limine, but systemd-boot-random-seed.service runs whenever an
+# ESP is mounted. Mask it on every Limine install: on a shared ESP, bootctl would
+# write /loader/random-seed outside EFI/demiarch. A link to /dev/null is the mask
+# that systemctl mask creates.
+mask_boot_random_seed() {
+  local unit=$dest/etc/systemd/system/systemd-boot-random-seed.service
+  if [[ -L $unit && $(readlink -- "$unit") == /dev/null ]]; then return 0; fi
+  if [[ -e $unit || -L $unit ]]; then
+    die "$unit already exists and is not masked; remove or rename it before converging"
+  fi
+  if [[ -n $dry ]]; then
+    echo "would mask systemd-boot-random-seed.service"
+    return 0
+  fi
+  mkdir -p -- "$dest/etc/systemd/system"
+  ln -s -- /dev/null "$unit"
+  echo "masked systemd-boot-random-seed.service from the next boot"
+}
+
 conf=''
 skip_labels=0
-for candidate in "$boot/limine.conf" "$boot/limine/limine.conf"; do
+if [[ -n $limine_path && ( -L $boot/EFI || -L $images ) ]]; then
+  warn "the shared EFI directory is a symbolic link, so the Limine labels are left alone"
+  skip_labels=1
+fi
+for candidate in "${limine_candidates[@]}"; do
   if [[ -L $candidate ]]; then
     warn "$candidate is a symlink, so the Limine labels are left alone"
     skip_labels=1
@@ -81,6 +112,7 @@ for candidate in "$boot/limine.conf" "$boot/limine/limine.conf"; do
   if [[ -f $candidate ]]; then conf=$candidate; break; fi
 done
 if (( skip_labels )); then
+  mask_boot_random_seed
   install_rescue
   exit 0
 fi
@@ -89,9 +121,10 @@ if [[ -z $conf ]]; then
   exit 0
 fi
 
+mask_boot_random_seed
 install_rescue
 conf=''
-for candidate in "$boot/limine.conf" "$boot/limine/limine.conf"; do
+for candidate in "${limine_candidates[@]}"; do
   if [[ -L $candidate ]]; then
     warn "$candidate is a symlink, so the Limine labels are left alone"
     exit 0
@@ -104,12 +137,12 @@ if [[ -z $conf ]]; then
 fi
 
 images_ready=1
-[[ -f $boot/vmlinuz-linux-lts && -f $boot/initramfs-linux-lts.img ]] || images_ready=0
+[[ -f $images/vmlinuz-linux-lts && -f $images/initramfs-linux-lts.img ]] || images_ready=0
 
 new=$(mktemp)
 trap 'rm -f "$new"' EXIT
 status=0
-awk -v images="$images_ready" '
+awk -v images="$images_ready" -v shared="$limine_path" '
   function trim(t) { sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t); return t }
   # Header lines: optional indent, then one or more slashes. Depth is the slash count.
   function is_header(line) { return line ~ /^[[:space:]]*\// }
@@ -212,13 +245,13 @@ awk -v images="$images_ready" '
     }
     print "/dA - Recovery"
     print indent "protocol: linux"
-    print indent "path: boot():/vmlinuz-linux-lts"
+    print indent "path: boot():" shared "/vmlinuz-linux-lts"
     print out
     for (i = hstart[e] + 1; i <= stop; i++) {
       if (lines[i] ~ /^[[:space:]]*module_path:/ && lines[i] !~ /initramfs-[^[:space:]\/]*\.img[[:space:]]*$/)
         print lines[i]
     }
-    print indent "module_path: boot():/initramfs-linux-lts.img"
+    print indent "module_path: boot():" shared "/initramfs-linux-lts.img"
   }
 ' "$conf" > "$new" || status=$?
 
