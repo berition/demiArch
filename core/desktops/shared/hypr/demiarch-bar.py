@@ -1073,7 +1073,7 @@ window.demiarch-tray-menu-window {{
 }}
 
 .demiarch-tray-menu {{
-  background-color: @container;
+  background-color: alpha(@container, 0.88);
   color: @text;
   border: 1px solid alpha(@primary, 0.35);
   border-radius: 8px;

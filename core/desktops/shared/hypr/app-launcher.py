@@ -807,7 +807,7 @@ window.demiarch-launcher {{
   background-image: none;
 }}
 .demiarch-launcher .launcher-frame {{
-  background-color: {palette['surface']};
+  background-color: alpha({palette['surface']}, 0.88);
   color: {palette['text']};
   border-style: solid;
   border-color: alpha({palette['primary']}, 0.55);
@@ -1126,6 +1126,11 @@ def create_launcher_window(
             self._rows_dirty = False
             self._sorted_rows_state = None
             self._layer_shell_initialized = False
+            self._placer = None
+            self._placement_guard_until = 0.0
+            self._pointer_inside = False
+            self._pointer_entered = False
+            self._leave_close_source = None
             self._on_dismiss = on_dismiss
             self._launch_fn = launch_app
             self._width = width
@@ -1271,7 +1276,100 @@ def create_launcher_window(
             for app in self.all_apps:
                 self._load_icon_pixbuf(app.icon)
 
+        def _guard_placement(self):
+            guard = getattr(dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if dg is not None else 0.35
+            self._placement_guard_until = time.monotonic() + guard
+
+        def _cancel_leave_close(self):
+            src = getattr(self, "_leave_close_source", None)
+            if src is not None:
+                try:
+                    GLib.source_remove(src)
+                except Exception:
+                    pass
+                self._leave_close_source = None
+
+        def _on_pointer_enter(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = True
+            self._pointer_entered = True
+            self._cancel_leave_close()
+            return False
+
+        def _on_pointer_leave(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = False
+            if (self._closing or not self._open or not self._pointer_entered
+                    or self.anchor == "center"
+                    or bool(self.entry.get_text().strip())
+                    or time.monotonic() < self._placement_guard_until):
+                return False
+            self._cancel_leave_close()
+            delay = getattr(dg, "PANEL_LEAVE_CLOSE_MS", 350) if dg is not None else 350
+            self._leave_close_source = GLib.timeout_add(delay, self._close_if_pointer_left)
+            return False
+
+        def _close_if_pointer_left(self):
+            self._leave_close_source = None
+            if (self._closing or not self._open or self._pointer_inside
+                    or bool(self.entry.get_text().strip())
+                    or time.monotonic() < self._placement_guard_until):
+                return False
+            self.dismiss()
+            return False
+
         def _place(self):
+            # Anchored bar launcher (e.g. --anchor southwest) uses the shared floating
+            # Hyprland-window panel path (#536) for unified placement, blur, fade & switching.
+            if self.anchor != "center" and dg is not None and hasattr(dg, "FloatingPopupPlacer"):
+                wm_class = dg.panel_window_class(self.anchor)
+                self._panel_class = wm_class
+                dg.set_window_class(wm_class)
+                if hasattr(dg, "close_other_bar_panel"):
+                    dg.close_other_bar_panel("launcher")
+                if hasattr(dg, "register_resident_bar_panel"):
+                    dismiss = None
+                    if self._daemon_mode:
+                        dismiss = [sys.executable, os.path.realpath(__file__), "--send", "dismiss"]
+                    # Proxy pid in the shared pidfile, so opening another panel hides the
+                    # drawer without stopping the resident daemon.
+                    dg.register_resident_bar_panel("launcher", dismiss)
+                if self._placer is not None:
+                    self._placer.stop()
+                self._placer = dg.FloatingPopupPlacer(
+                    self, self.anchor, wm_class,
+                    on_guard=self._guard_placement,
+                )
+                if not getattr(self, "_leave_signals_connected", False):
+                    self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+                    self.connect("enter-notify-event", self._on_pointer_enter)
+                    self.connect("leave-notify-event", self._on_pointer_leave)
+                    self._leave_signals_connected = True
+                if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                    return
+                # Outside Hyprland the compositor placer cannot move the window.
+                display = Gdk.Display.get_default()
+                monitor = (display.get_primary_monitor() or display.get_monitor(0)) if display is not None else None
+                if monitor is not None:
+                    geom = monitor.get_geometry()
+                    w, h = self._width, self._height
+                    anchor = dg.normalize_panel_anchor(self.anchor)
+                    if "west" in anchor:
+                        x = geom.x
+                    elif "east" in anchor:
+                        x = geom.x + max(0, geom.width - w)
+                    else:
+                        x = geom.x + max(0, (geom.width - w) // 2)
+                    if "south" in anchor:
+                        y = geom.y + max(0, geom.height - h)
+                    elif "north" in anchor:
+                        y = geom.y
+                    else:
+                        y = geom.y + max(0, (geom.height - h) // 2)
+                    self.move(x, y)
+                return
             if LayerShell is not None and LayerShell.is_supported():
                 if not self._layer_shell_initialized:
                     LayerShell.init_for_window(self)
@@ -1738,10 +1836,11 @@ def create_launcher_window(
         def _on_focus_out(self, *_):
             if self._closing or not self._open:
                 return False
-            # On Wayland the backdrop handles outside clicks; this covers X11 fallback.
-            if LayerShell is None or not LayerShell.is_supported():
-                self._cancel_focus_out_timer()
-                self._focus_out_source_id = GLib.timeout_add(120, self._close_if_unfocused)
+            # Floating panels close on focus-out (as well as backdrop click & pointer leave).
+            if self._placer is not None or LayerShell is None or not LayerShell.is_supported():
+                if time.monotonic() >= self._placement_guard_until:
+                    self._cancel_focus_out_timer()
+                    self._focus_out_source_id = GLib.timeout_add(120, self._close_if_unfocused)
             return False
 
         def _close_if_unfocused(self):
@@ -1757,7 +1856,13 @@ def create_launcher_window(
             return False
 
         def dismiss(self):
+            self._cancel_leave_close()
             self._cancel_focus_out_timer()
+            if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
+                dg.release_resident_bar_panel("launcher")
+            if self._placer is not None:
+                self._placer.stop()
+                self._placer = None
             if self._daemon_mode:
                 if not self._open and self._closing:
                     clear_pidfile()
@@ -1783,6 +1888,8 @@ def create_launcher_window(
         def _on_destroy(self, *_):
             self._closing = True
             self._open = False
+            if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
+                dg.release_resident_bar_panel("launcher")
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None

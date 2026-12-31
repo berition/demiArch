@@ -87,7 +87,7 @@ window.demiarch-menu-window {{
   background-image: none;
 }}
 .demiarch-menu-frame {{
-  background-color: {surface};
+  background-color: alpha({surface}, 0.88);
   color: {text};
   border-style: solid;
   border-color: alpha({primary}, 0.55);
@@ -373,6 +373,16 @@ def last_file():
 
 def lock_file():
     return os.path.join(state_dir(), "menu.lock")
+
+
+def _process_is_menu_daemon():
+    """True when this process is the resident menu daemon (argv contains 'daemon')."""
+    try:
+        with open("/proc/self/cmdline", "rb") as fh:
+            args = fh.read().split(b"\0")
+    except OSError:
+        return False
+    return b"daemon" in args[1:]
 
 
 def daemon_socket_path():
@@ -1019,6 +1029,7 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
             super().__init__(title=title)
             self.all_items = normalize_items(items)
             self.visible_items = list(self.all_items)
+            self.menu_id = menu_id
             self.menu_title = title
             self.menu_subtitle = subtitle
             self.anchor = normalize_anchor(anchor)
@@ -1462,13 +1473,73 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                     return True
             return False
 
+        def _register_shared_panel(self):
+            # Resident daemons stay alive when a menu closes, so register a proxy pid in
+            # the shared bar-panel pidfile; opening any other panel then hides this menu.
+            if dg is None or not hasattr(dg, "register_resident_bar_panel"):
+                return
+            dismiss = None
+            if _process_is_menu_daemon():
+                dismiss = [sys.executable, os.path.realpath(__file__), "close"]
+            dg.register_resident_bar_panel(self.menu_id or "menu", dismiss)
+
+        def _guard_placement(self):
+            guard = getattr(dg, "PANEL_PLACEMENT_GUARD_SEC", 0.35) if dg is not None else 0.35
+            self._placement_guard_until = time.monotonic() + guard
+            GLib.timeout_add(int(guard * 1000) + 20, self._close_if_unfocused)
+
+        def _cancel_leave_close(self):
+            src = getattr(self, "_leave_close_source", None)
+            if src is not None:
+                try:
+                    GLib.source_remove(src)
+                except Exception:
+                    pass
+                self._leave_close_source = None
+
+        def _on_pointer_enter(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = True
+            self._pointer_entered = True
+            self._cancel_leave_close()
+            return False
+
+        def _on_pointer_leave(self, _widget, event):
+            if getattr(event, "detail", None) == Gdk.NotifyType.INFERIOR:
+                return False
+            self._pointer_inside = False
+            if os.environ.get("DEMIARCH_MENU_NO_FOCUS_CLOSE") == "1":
+                return False
+            if not getattr(self, "_pointer_entered", False):
+                return False
+            if time.monotonic() < getattr(self, "_placement_guard_until", 0.0):
+                return False
+            self._cancel_leave_close()
+            delay = getattr(dg, "PANEL_LEAVE_CLOSE_MS", 350) if dg is not None else 350
+            self._leave_close_source = GLib.timeout_add(delay, self._close_if_pointer_left)
+            return False
+
+        def _close_if_pointer_left(self):
+            self._leave_close_source = None
+            if (getattr(self, "_pointer_inside", False)
+                    or time.monotonic() < getattr(self, "_placement_guard_until", 0.0)
+                    or not self.get_mapped()):
+                return False
+            self.cancel()
+            return False
+
         def _on_focus_out(self, *_):
             if os.environ.get("DEMIARCH_MENU_NO_FOCUS_CLOSE") == "1":
+                return False
+            if time.monotonic() < getattr(self, "_placement_guard_until", 0.0):
                 return False
             GLib.timeout_add(120, self._close_if_unfocused)
             return False
 
         def _close_if_unfocused(self):
+            if time.monotonic() < getattr(self, "_placement_guard_until", 0.0):
+                return False
             if not self.has_toplevel_focus():
                 self.cancel()
             return False
@@ -1505,13 +1576,32 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 self.anchor, self.menu_width, locked_h, BAR_HEIGHT, geom_tuple
             )
 
+            # Anchored bar menus (Power, Settings Hub, Updates, submenus) use the shared
+            # floating Hyprland-window panel path (#536) for unified placement, blur & fade.
+            if self.anchor != "center" and dg is not None and hasattr(dg, "FloatingPopupPlacer"):
+                wm_class = dg.panel_window_class(self.anchor)
+                self._panel_class = wm_class
+                dg.set_window_class(wm_class)
+                if hasattr(dg, "close_other_bar_panel"):
+                    dg.close_other_bar_panel(self.menu_id or "menu")
+                self._register_shared_panel()
+                self._placer = dg.FloatingPopupPlacer(
+                    self, self.anchor, wm_class,
+                    on_guard=self._guard_placement,
+                )
+                self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+                self.connect("enter-notify-event", self._on_pointer_enter)
+                self.connect("leave-notify-event", self._on_pointer_leave)
+                if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                    self.move(placement["fallback_x"], placement["fallback_y"])
+                self._placed = True
+                return
+
             LayerShell = dg._layer_shell() if dg is not None else None
             if LayerShell is not None and LayerShell.is_supported():
                 LayerShell.init_for_window(self)
                 LayerShell.set_namespace(self, MENU_NAMESPACE)
                 LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
-                # -1 ignores other surfaces' exclusive zones, so corner anchors sit
-                # flush in the screen corner (over the bar), matching CornerPanelWindow.
                 LayerShell.set_exclusive_zone(self, -1)
                 LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
                 edge_map = {
@@ -1536,10 +1626,24 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
 
         def show_all(self):
             self._place()
+            placer = getattr(self, "_placer", None)
+            hidden = bool(placer is not None and getattr(placer, "_hidden_for_placement", False))
             if self._backdrop is None:
-                self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))
-            self._backdrop.show()
+                if placer is not None and dg is not None and hasattr(dg, "_PanelBackdrop"):
+                    self._backdrop = dg._PanelBackdrop(
+                        self.cancel, floating=True, placer=placer, owner=self,
+                    )
+                else:
+                    self._backdrop = _MenuBackdrop(self.cancel, monitor=getattr(self, "_dim_monitor", None))
+            if hidden:
+                self._backdrop.show(hidden=True)
+                placer.add_reveal_callback(self._backdrop.reveal)
+            else:
+                self._backdrop.show()
             super().show_all()
+            if hidden:
+                placer._last_trigger = "show"
+                placer.schedule(initial=True)
             if self.search_entry is not None:
                 self.search_entry.grab_focus()
             else:
@@ -1556,6 +1660,12 @@ def _define_menu_window(dg, Gdk, GLib, Gtk, Pango):
                 panel_sort = _import_panel_sort()
                 if panel_sort is not None:
                     panel_sort.record_use(self.sort_panel, self.selected_item.get("id"))
+            self._cancel_leave_close()
+            if getattr(self, "_panel_class", None) and dg is not None and hasattr(dg, "release_resident_bar_panel"):
+                dg.release_resident_bar_panel()
+            placer = getattr(self, "_placer", None)
+            if placer is not None:
+                placer.stop()
             if self._backdrop is not None:
                 self._backdrop.destroy()
                 self._backdrop = None

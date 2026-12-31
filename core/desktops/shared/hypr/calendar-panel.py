@@ -504,6 +504,14 @@ class CalendarPanel:
         self.win.connect("destroy", self._on_destroy)
         self.win.connect("delete-event", self._on_delete_event)
         self._close_fading = False
+        self._pointer_inside = False
+        self._pointer_entered = False
+        self._leave_close_source = None
+        self.win.add_events(
+            Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        self.win.connect("enter-notify-event", self._on_pointer_enter)
+        self.win.connect("leave-notify-event", self._on_pointer_leave)
         self.win.connect("key-press-event", self.on_key)
         self.win.connect("focus-out-event", self._on_focus_out)
         self._placer = None
@@ -586,6 +594,45 @@ class CalendarPanel:
         self._placement_guard_until = time.monotonic() + guard
         self.GLib.timeout_add(int(guard * 1000) + 20, self._close_if_still_unfocused)
 
+    def _cancel_leave_close(self):
+        src = getattr(self, "_leave_close_source", None)
+        if src is not None:
+            try:
+                self.GLib.source_remove(src)
+            except Exception:
+                pass
+            self._leave_close_source = None
+
+    def _on_pointer_enter(self, _widget, event):
+        if getattr(event, "detail", None) == self.Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = True
+        self._pointer_entered = True
+        self._cancel_leave_close()
+        return False
+
+    def _on_pointer_leave(self, _widget, event):
+        if getattr(event, "detail", None) == self.Gdk.NotifyType.INFERIOR:
+            return False
+        self._pointer_inside = False
+        if not self._pointer_entered or time.monotonic() < self._placement_guard_until:
+            return False
+        self._cancel_leave_close()
+        delay = getattr(self.dg, "PANEL_LEAVE_CLOSE_MS", 350)
+        self._leave_close_source = self.GLib.timeout_add(delay, self._close_if_pointer_left)
+        return False
+
+    def _close_if_pointer_left(self):
+        self._leave_close_source = None
+        if self._pointer_inside or time.monotonic() < self._placement_guard_until:
+            return False
+        if not self.win.get_mapped():
+            return False
+        if self._state_directory:
+            record_focus_close(self._state_directory)
+        self.win.close()
+        return False
+
     def _on_focus_out(self, *_args):
         if time.monotonic() < self._placement_guard_until:
             return False
@@ -628,6 +675,9 @@ class CalendarPanel:
         return True
 
     def _on_destroy(self, *_args):
+        self._cancel_leave_close()
+        if hasattr(self.dg, "clear_panel_pid"):
+            self.dg.clear_panel_pid("calendar")
         anim = getattr(self.win, "_popup_opacity_anim", None)
         if anim is not None:
             anim.stop()
@@ -726,6 +776,10 @@ def run_panel():
         # A second click during GTK imports already cancelled this startup.
         if not is_panel_owner(directory):
             return 0
+        if hasattr(dg, "close_other_bar_panel"):
+            dg.close_other_bar_panel("calendar")
+        if hasattr(dg, "write_panel_pid"):
+            dg.write_panel_pid("calendar")
         dg.init(APP_CLASS)
         panel = CalendarPanel(dg, Gtk, GLib, Gdk, state_directory=directory)
         if hasattr(dg, "track_panel_clearance"):
