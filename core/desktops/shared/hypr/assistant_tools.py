@@ -345,6 +345,9 @@ def schemas_static():
               "Use a settings key from search_settings or get_setting.",
               {"key": {"type": "string"},
                "value": {"description": "The proposed value."}}, ["key", "value"]),
+        _spec("undo_last_change",
+              "Undo the most recent setting change in this chat session, using its existing card. "
+              "Use this when the user asks to put it back or undo the last change."),
         _spec("set_reduced_effects", "Propose turning reduced effects on or off. Requires user confirmation.",
               {"state": {"type": "string", "enum": ["on", "off"]}}, ["state"]),
         _spec("set_mode", "Propose switching the desktop between floating and tiling. Requires user confirmation.",
@@ -362,6 +365,7 @@ ARGS = {
     "open_window": {"window"},
     "open_updater": set(),
     "propose_setting": {"key", "value"},
+    "undo_last_change": set(),
     "set_reduced_effects": {"state"},
     "set_mode": {"mode"},
     "set_volume": {"percent"},
@@ -417,6 +421,43 @@ def setting_value(key, value, restoring=False):
     raise Rejected("Invalid setting.")
 
 
+def display_value(value):
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+FRIENDLY_SETTINGS = {
+    "general:border_size": "Border size",
+    "decoration:rounding": "Window rounding",
+    "general:gaps_in": "Inner gaps",
+    "general:gaps_out": "Outer gaps",
+    "decoration:active_opacity": "Active window opacity",
+    "decoration:inactive_opacity": "Inactive window opacity",
+    "animations:enabled": "Animations",
+    "decoration:blur:enabled": "Blur",
+    "decoration:shadow:enabled": "Shadows",
+}
+
+
+def friendly_change(proposal, value):
+    keys = (proposal.setting_key, proposal.args.get("key"))
+    label_from_server = getattr(proposal, "label", "")
+    if (any(k in ("general:border_size", "general.border_size") for k in keys)
+            or label_from_server.lower() == "border size") and value == 0:
+        return "Borders removed"
+    label = FRIENDLY_SETTINGS.get(proposal.setting_key) or getattr(proposal, "label", "")
+    if not label:
+        key = proposal.setting_key
+        label = re.split(r"[:/]", key)[-1].replace("_", " ").strip().capitalize() or "Setting"
+    label = label[0].upper() + label[1:].lower() if label.istitle() else label
+    if isinstance(value, bool):
+        return label + " turned " + ("on" if value else "off")
+    return label + " set to " + display_value(value)
+
+
 class Proposal:
     def __init__(self, name, args, description, argv, launch=False, old=None, undo=False):
         self.token = secrets.token_urlsafe(18)
@@ -428,6 +469,8 @@ class Proposal:
         self.old = old
         self.undo = undo
         self.state = "pending"
+        self.undo_action = None
+        self.ui_order = 0
 
 
 class Tools:
@@ -440,6 +483,7 @@ class Tools:
         self.proposals = {}
         self.closed = False
         self.mcp = None
+        self.undo_sequence = 0
 
     def script(self, name, *args):
         return ["bash", str(self.hypr / name), *args]
@@ -557,6 +601,11 @@ class Tools:
             raise Rejected("Tool arguments must be an object.")
         if set(args) != ARGS[name]:
             raise Rejected(f"Invalid arguments for {name}.")
+        if name == "undo_last_change":
+            with self.lock:
+                available = [p for p in self.proposals.values() if p.undo and p.state == "pending"]
+                latest = max(available, key=lambda p: p.ui_order, default=None)
+            return "undo", latest, ""
         if name in READ_ONLY:
             return self.read(name, args, op)
         proposal = self.prepare(name, args, op)
@@ -682,6 +731,7 @@ class Tools:
         proposal.applied = new
         proposal.undo_call = preview.get("undo")
         proposal.setting_key = preview.get("key") or key
+        proposal.label = str(preview.get("label") or "")
         return proposal
 
     def prepare(self, name, args, op=None):
@@ -788,12 +838,17 @@ class Tools:
                 raise Rejected("The local assistant is turned off.")
             if proposal.name in ("propose_setting", "undo_setting"):
                 key = proposal.setting_key
-                current = self.mcp_json("read_setting", key).get("value")
+                before = self.mcp_json("read_setting", key)
+                if "error" in before or "value" not in before:
+                    raise Rejected("Could not read the current setting. Nothing was changed.")
+                current = before["value"]
                 expected = proposal.old if proposal.name == "propose_setting" else proposal.applied
-                if current != expected:
-                    raise Rejected(key + " changed from " + json.dumps(expected, ensure_ascii=False)
+                if current != expected or type(current) is bool and type(expected) is not bool:
+                    raise Rejected("This setting was changed elsewhere, from "
+                                   + json.dumps(expected, ensure_ascii=False)
                                    + " to " + json.dumps(current, ensure_ascii=False)
-                                   + ". Nothing was changed; ask again to review the new value.")
+                                   + (". It was not restored." if proposal.undo
+                                      else ". Nothing was changed; ask again to review the new value."))
             self.check(op)
             if proposal.name == "open_updater" or (
                     proposal.name == "open_panel" and proposal.args.get("id") == "update"):
@@ -803,25 +858,40 @@ class Tools:
             if proposal.name in ("propose_setting", "undo_setting"):
                 key = proposal.setting_key
                 value = proposal.args["value"] if proposal.name == "propose_setting" else proposal.old
-                result = self.mcp_json("apply_setting", key, value)
+                try:
+                    result = self.mcp_json("apply_setting", key, value)
+                except Rejected as exc:
+                    raise Rejected("Could not apply the change: " + str(exc)) from exc
                 if "error" in result:
-                    raise Rejected(str(result["error"]))
+                    raise Rejected("Could not apply the change: " + str(result["error"]))
+                wanted = proposal.applied if proposal.name == "propose_setting" else proposal.old
+                try:
+                    checked = self.mcp_json("read_setting", key)
+                except Rejected as exc:
+                    raise Rejected("The change was sent, but it could not be verified because "
+                                   "the setting could not be read back.") from exc
+                if "error" in checked or "value" not in checked:
+                    raise Rejected("The change was sent, but the setting could not be read back to verify it.")
+                actual = checked["value"]
+                if actual != wanted or (isinstance(actual, bool) != isinstance(wanted, bool)):
+                    raise Rejected("Could not verify the change: expected "
+                                   + json.dumps(wanted, ensure_ascii=False) + ", but the setting is "
+                                   + json.dumps(actual, ensure_ascii=False) + ".")
                 undo = None
                 if proposal.name == "undo_setting":
-                    message = "Restored " + key + " to " + json.dumps(value, ensure_ascii=False) + "."
+                    message = "Restored"
                 else:
-                    message = ("Changed " + key + " from "
-                               + json.dumps(proposal.old, ensure_ascii=False) + " to "
-                               + json.dumps(result.get("new_value", value), ensure_ascii=False) + ".")
+                    message = friendly_change(proposal, actual)
                     undo = Proposal(
                         "undo_setting", {"key": key, "value": proposal.old},
-                        "Undo change to " + key + "?" + chr(10)
-                        + "Current value: " + json.dumps(result.get("new_value", value), ensure_ascii=False)
-                        + chr(10) + "Restore: " + json.dumps(proposal.old, ensure_ascii=False),
+                        "Restore " + display_value(proposal.old) + "?",
                         [], old=proposal.old, undo=True)
                     undo.setting_key = key
-                    undo.applied = result.get("new_value", value)
+                    undo.applied = actual
                     undo.undo_call = result.get("undo")
+                    with self.lock:
+                        self.undo_sequence += 1
+                        undo.ui_order = self.undo_sequence
             elif proposal.launch:
                 self.launch(proposal.argv)
                 message = proposal.description.split("?")[0].replace("Open ", "Opened ", 1) + "."
