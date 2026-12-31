@@ -16,6 +16,7 @@ The bar's dA button, Super+Ctrl+Space, the launcher's Settings entry, "settings.
 "settings.sh launch ID" open this window.
 """
 import fcntl
+import json
 import importlib.machinery
 import importlib.util
 import os
@@ -378,7 +379,92 @@ class SettingsShell:
     def present(self, page=None):
         if page:
             self.show_page(page)
-        self.win.present()
+        self.raise_window()
+        self.record_present()
+
+    def record_present(self):
+        path = os.environ.get("DEMIARCH_SETTINGS_WINDOW_PRESENT_FILE")
+        if not path:
+            return
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("present\n")
+        except OSError:
+            pass
+
+    def raise_window(self):
+        """Bring the existing Settings window forward, including from another workspace or minimized."""
+        win = self.win
+        try:
+            win.deiconify()
+        except Exception:
+            pass
+        try:
+            win.show()
+        except Exception:
+            pass
+        try:
+            from gi.repository import Gdk
+            win.present_with_time(Gdk.CURRENT_TIME)
+        except Exception:
+            win.present()
+        self.focus_in_hyprland()
+
+    def focus_in_hyprland(self):
+        """Focus this process's Settings window by address. focus switches workspace."""
+        try:
+            listed = subprocess.run(
+                ["hyprctl", "clients", "-j"],
+                capture_output=True, text=True, timeout=2,
+            )
+            clients = json.loads(listed.stdout or "[]")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        if not isinstance(clients, list):
+            return
+        pid = os.getpid()
+        title = self.win.get_title() or "Settings"
+        match = None
+        for client in clients:
+            if not isinstance(client, dict):
+                continue
+            if client.get("pid") != pid:
+                continue
+            if (client.get("title") or "") != title:
+                continue
+            match = client
+            break
+        if match is None:
+            return
+        address = str(match.get("address") or "")
+        if not address:
+            return
+        tags = match.get("tags") or []
+        tag_names = {str(tag).rstrip("*") for tag in tags} if isinstance(tags, list) else set()
+        workspace = match.get("workspace") or {}
+        ws_name = workspace.get("name") if isinstance(workspace, dict) else ""
+        minimized = bool(tag_names & {"demiarch-minimized", "demiarch-revealed"}) or ws_name == "special:minimized"
+        if minimized:
+            script = os.path.join(HERE, "minimize.sh")
+            if os.path.isfile(script):
+                try:
+                    subprocess.run(
+                        ["bash", script, "restore", address],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=8,
+                    )
+                    return
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        try:
+            subprocess.run(
+                ["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{address}" }})'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def record_page(self, page):
         # Only when a test asks: the shown page, so forwarding can be checked.

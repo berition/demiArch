@@ -1612,6 +1612,110 @@ class SettingsWindowGuiTests(unittest.TestCase):
         first.stderr.close()
         self.assertNotIn("Traceback", log)
 
+
+    def test_second_open_raises_and_focuses_the_existing_window(self):
+        if not shutil.which("xvfb-run"):
+            self.skipTest("xvfb-run not available")
+        sock = os.path.join(self.env["XDG_RUNTIME_DIR"], f"demiarch-settings-window-{os.getuid()}.sock")
+        self.page_file = os.path.join(self.tmp, "page")
+        present_file = os.path.join(self.tmp, "present")
+        log = os.path.join(self.tmp, "hyprctl.log")
+        clients = os.path.join(self.tmp, "clients.json")
+        self.env["DEMIARCH_SETTINGS_WINDOW_PAGE_FILE"] = self.page_file
+        self.env["DEMIARCH_SETTINGS_WINDOW_PRESENT_FILE"] = present_file
+        self.env["HYPRCTL_LOG"] = log
+        self.env["HYPRCTL_CLIENTS"] = clients
+        mock = os.path.join(self.tmp, "bin", "hyprctl")
+        with open(mock, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$*\" >> \"$HYPRCTL_LOG\"\n"
+                "if [[ $1 == clients ]]; then cat \"$HYPRCTL_CLIENTS\"; fi\n"
+                "exit 0\n"
+            )
+        os.chmod(mock, 0o755)
+        first = subprocess.Popen(self.xvfb(sys.executable, WINDOW), env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
+        try:
+            deadline = time.monotonic() + 20
+            while not os.path.exists(sock) and time.monotonic() < deadline and first.poll() is None:
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(sock), "the first window did not create its socket")
+            deadline = time.monotonic() + 10
+            while not os.path.exists(self.page_file) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(self.page_file), "the first window did not record its page")
+            listing = subprocess.run(["ps", "-s", str(first.pid), "-o", "pid=,args="],
+                                     capture_output=True, text=True).stdout.splitlines()
+            found = [line.split()[0] for line in listing
+                     if "xvfb-run" not in line and "/python" in line
+                     and line.rstrip().endswith("/settings-window.py")]
+            self.assertEqual(len(found), 1, found)
+            pid = int(found[0])
+            with open(clients, "w", encoding="utf-8") as fh:
+                json.dump([
+                    {"address": "0xterm", "pid": 1, "title": "~", "class": "com.mitchellh.ghostty",
+                     "tags": [], "workspace": {"name": "1"}},
+                    {"address": "0xsettings", "pid": pid, "title": "Settings", "class": "org.demiarch.float",
+                     "tags": [], "workspace": {"name": "2"}},
+                ], fh)
+
+            def focuses():
+                try:
+                    with open(log, encoding="utf-8") as fh:
+                        return fh.read()
+                except OSError:
+                    return ""
+
+            def presents():
+                try:
+                    with open(present_file, encoding="utf-8") as fh:
+                        return fh.read().count("present")
+                except OSError:
+                    return 0
+
+            second = subprocess.run(["bash", SETTINGS, "window", "bar"], env=self.env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(self.wait_page("bar"), "bar", "the second start did not switch the page")
+            deadline = time.monotonic() + 5
+            while "address:0xsettings" not in focuses() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            text = focuses()
+            self.assertIn('hl.dsp.focus({ window = "address:0xsettings" })', text)
+            self.assertNotIn("address:0xterm", text)
+            self.assertGreaterEqual(presents(), 1, "reuse did not present the window")
+            before = presents()
+
+            again = subprocess.run(["bash", SETTINGS, "window"], env=self.env,
+                                   capture_output=True, text=True, timeout=20)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            deadline = time.monotonic() + 5
+            while presents() <= before and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertGreater(presents(), before, "a second open without a page did not present")
+            time.sleep(0.3)
+            self.assertEqual(self.wait_page("bar"), "bar", "a second open without a page changed the page")
+            self.assertGreaterEqual(focuses().count("address:0xsettings"), 2)
+            self.assertIsNone(first.poll(), "reuse stopped the window")
+        finally:
+            listing = subprocess.run(["ps", "-s", str(first.pid), "-o", "pid=,args="],
+                                     capture_output=True, text=True).stdout.splitlines()
+            found = [line.split()[0] for line in listing
+                     if "xvfb-run" not in line and "/python" in line
+                     and line.rstrip().endswith("/settings-window.py")]
+            if found:
+                os.kill(int(found[0]), 15)
+            try:
+                first.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.wait()
+            first.stdout.close()
+            first.stderr.close()
+
+
     def test_v0133_clamping_updates_refresh_and_displays_close(self):
         if not shutil.which("xvfb-run"):
             self.skipTest("xvfb-run not available")
