@@ -1267,6 +1267,42 @@ def reload_bar(environ=None):
         return False
 
 
+def sync_cursor_trails(environ=None):
+    # Stop optional cursor trails under Reduced Effects, or restore the saved choice.
+    env = os.environ if environ is None else environ
+    roots = [HERE]
+    if env.get("DEMIARCH_ROOT"):
+        roots.append(os.path.join(env["DEMIARCH_ROOT"], "desktops", "shared", "hypr"))
+    command = shutil.which("demiarch")
+    if command:
+        base = os.path.dirname(os.path.dirname(os.path.realpath(command)))
+        roots.append(os.path.join(base, "desktops", "shared", "hypr"))
+    roots.append("/usr/local/lib/demiarch/desktops/shared/hypr")
+    directory = next((d for d in roots if os.path.isfile(os.path.join(d, "cursor_trails_daemon.py"))), None)
+    if directory is None:
+        return
+    # Leave users who have never enabled trails untouched.
+    runtime = env.get("XDG_RUNTIME_DIR", "")
+    if (not os.path.lexists(os.path.join(config_dir(environ), "cursor-trails.json"))
+            and not (runtime and os.path.lexists(os.path.join(runtime, "demiarch-cursor-trails.lock")))):
+        return
+    added = directory not in sys.path
+    previous = sys.dont_write_bytecode
+    if added:
+        sys.path.insert(0, directory)
+    try:
+        sys.dont_write_bytecode = True
+        import cursor_trails_daemon
+        cursor_trails_daemon.sync(environ)
+    except Exception as err:
+        # An optional effect must not undo the saved Reduced Effects choice.
+        print(f"hyprland-settings: could not update cursor trails: {err}", file=sys.stderr)
+    finally:
+        sys.dont_write_bytecode = previous
+        if added and directory in sys.path:
+            sys.path.remove(directory)
+
+
 def set_reduced_effects(enabled, environ=None):
     """Turn the preset on or off. Returns (enabled, changed, hyprland_reloaded)."""
     enabled = bool(enabled)
@@ -1277,6 +1313,7 @@ def set_reduced_effects(enabled, environ=None):
     _atomic_write(path, json.dumps({"enabled": enabled}, indent=2) + "\n")
     reloaded = reload_hyprland(environ)
     reload_bar(environ)
+    sync_cursor_trails(environ)
     return enabled, True, reloaded
 
 

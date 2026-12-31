@@ -117,6 +117,7 @@ standalone=(
   test-cursor-packs-519
   test-cursor-trails-568
   test-cursor-trails-settings-568
+  test-cursor-trails-overlay-568
   test-test-runners
   test-update-confirm-207
   test-auto-update-no-home-619
