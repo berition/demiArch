@@ -12,9 +12,8 @@
 # demiArch ships a few Brave Origin settings as its defaults, such as vertical tabs on the
 # right and hidden tab close buttons. A setting you have not changed follows these defaults
 # when a release changes them. A setting you changed stays as you left it.
-# Settings Brave supports as policies are recommended policies in
-# /etc/brave/policies/recommended/demiarch.json, which you can still change in Brave.
-# The other settings are merged into Brave Origin's Preferences, only while Brave is closed.
+# All of these settings are merged into Brave Origin's Preferences, only while Brave is closed.
+# You can change any of them in Brave Origin's settings.
 # Install and update (demiarch update, demiarch rebuild) run apply for you.
 # The last merge is logged in ~/.local/state/demiarch/brave-defaults.log.
 # ──────────────────────────────────────────────────────────────────────────────────────────────

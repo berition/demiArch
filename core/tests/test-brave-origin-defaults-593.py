@@ -5,6 +5,7 @@ Offline: uses temporary profiles and defaults, never a real Brave Origin profile
 
   core/tests/test-brave-origin-defaults-593.py
 """
+import copy
 import json
 import os
 import re
@@ -40,9 +41,9 @@ class Env:
             "browser.show_forward_button": {"value": False, "upstream": True},
         })
 
-    def write_defaults(self, prefs, policies=None):
+    def write_defaults(self, prefs):
         with open(self.defaults, "w") as f:
-            json.dump({"preferences": prefs, "recommended_policies": policies or {}}, f)
+            json.dump({"preferences": prefs}, f)
 
     def write_prefs(self, data):
         os.makedirs(os.path.dirname(self.prefs), exist_ok=True)
@@ -108,7 +109,7 @@ die() { echo "$*" >&2; exit 1; }
                    XDG_CONFIG_HOME=os.path.join(home, ".config"))
         for k in ("DEMIARCH_DRY_RUN", "DEMIARCH_BRAVE_DEFAULTS", "DEMIARCH_BRAVE_PREFERENCES"):
             env.pop(k, None)
-        policy = os.path.join(dest, "etc", "brave", "policies", "recommended", "demiarch.json")
+        policies = os.path.join(dest, "etc", "brave", "policies")
         initial = os.path.join(dest, "opt", "brave-origin-bin", "initial_preferences")
         with open(SHIPPED) as f:
             shipped = json.load(f)
@@ -120,9 +121,9 @@ die() { echo "$*" >&2; exit 1; }
             return r
 
         r = setup()
-        ok = r.returncode == 0 and os.path.isfile(policy) and os.path.isfile(initial)
-        check("setup writes the recommended policies",
-              ok and json.load(open(policy)) == shipped["recommended_policies"])
+        ok = r.returncode == 0 and os.path.isfile(initial)
+        check("setup writes no policies, including removed and mandatory policies",
+              ok and not os.path.exists(policies))
         expected = {}
         for key, entry in shipped["preferences"].items():
             node = expected
@@ -146,6 +147,130 @@ die() { echo "$*" >&2; exit 1; }
         check("setup merges defaults into an existing profile",
               r.returncode == 0 and get(data, "brave.tabs.vertical_tabs_on_right") is True
               and get(data, "browser.show_forward_button") == "custom")
+
+
+EXPECTED = {
+    "brave.tabs.vertical_tabs_enabled": True,
+    "brave.tabs.vertical_tabs_on_right": True,
+    "brave.tabs.vertical_tabs_collapsed": True,
+    "brave.tabs.vertical_tabs_floating_enabled": True,
+    "brave.tabs.vertical_tabs_expanded_state_per_window": True,
+    "brave.tabs.vertical_tabs_show_title_on_window": False,
+    "brave.tabs.vertical_tabs_show_toggle_button": False,
+    "brave.tabs.always_hide_tab_close_button": True,
+    "brave.tabs.tree_tabs_enabled": False,
+    "brave.show_bookmarks_button": False,
+    "bookmark_bar.visibility_state": 2,
+    "bookmark_bar.show_on_all_tabs": False,
+    "bookmark_bar.show_tab_groups": True,
+    "toolbar.pinned_actions": ['kActionShowChromeLabs'],
+    "browser.show_home_button": False,
+    "browser.custom_chrome_frame": False,
+    "session.restore_on_startup": 5,
+    "brave.new_tab_page.shows_options": 1,
+    "homepage_is_newtabpage": False,
+    "homepage": "http://127.0.0.1:8741/",
+}
+
+
+def flatten(tree, prefix=""):
+    out = {}
+    for key, value in tree.items():
+        path = prefix + key
+        if isinstance(value, dict):
+            out.update(flatten(value, path + "."))
+        else:
+            out[path] = value
+    return out
+
+
+def exact(a, b):
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def without(tree, key):
+    return {k: v for k, v in tree.items() if k != key}
+
+
+def test_shipped(data):
+    with open(SHIPPED) as f:
+        shipped = f.read()
+    prefs = data["preferences"]
+    values = {k: entry["value"] for k, entry in prefs.items()}
+    check("shipped defaults are exactly the expected preferences",
+          exact(values, EXPECTED) and set(data) == {"_comment", "preferences"})
+    removed = ("SpellcheckEnabled", "SearchSuggestEnabled", "PasswordManagerEnabled")
+    check("removed policies and other policies are absent",
+          not any(name in shipped for name in removed)
+          and "policies" not in data and "recommended_policies" not in data)
+    check("shipped defaults contain no font settings",
+          not any("font" in k.lower() or "webkit" in k.lower() for k in prefs))
+
+    fonts = {"webprefs": {"fonts": {"standard": {"Zyyy": "Custom Font"}}}}
+    changed = copy.deepcopy(prefs)
+    for entry in changed.values():
+        v = entry["value"]
+        if isinstance(v, bool):
+            entry["value"] = not v
+        elif isinstance(v, int):
+            entry["value"] = v + 10
+        elif isinstance(v, list):
+            entry["value"] = []
+        else:
+            entry["value"] = v + "changed"
+    changed_values = {k: entry["value"] for k, entry in changed.items()}
+
+    with tempfile.TemporaryDirectory() as work:
+        e = Env(work)
+        e.write_defaults(prefs)
+        e.write_prefs({"webkit": copy.deepcopy(fonts)})
+        r = e.run("apply")
+        p = e.read_prefs()
+        check("every shipped default is applied to an existing profile, leaving fonts alone",
+              r.returncode == 0 and exact(flatten(without(p, "webkit")), EXPECTED)
+              and p.get("webkit") == fonts)
+        status = json.loads(e.run("status", "--json").stdout)
+        check("status contains only profile preferences",
+              not any(name in json.dumps(status) for name in removed)
+              and "recommended_policies" not in status
+              and {row["key"] for row in status["settings"]} == set(EXPECTED))
+        e.write_defaults(changed)
+        r = e.run("apply")
+        check("every untouched shipped default follows a later change",
+              r.returncode == 0 and exact(flatten(without(e.read_prefs(), "webkit")), changed_values))
+
+    # Every key is independently preserved when the user changes it.
+    with tempfile.TemporaryDirectory() as work:
+        e = Env(work)
+        e.write_defaults(prefs)
+        e.write_prefs({})
+        e.run("apply")
+        mine = {}
+        for key, value in changed_values.items():
+            node = mine
+            parts = key.split(".")
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = value
+        e.write_prefs(mine)
+        later = copy.deepcopy(prefs)
+        for entry in later.values():
+            entry["value"] = "later default"
+        e.write_defaults(later)
+        r = e.run("apply")
+        check("every shipped preference changed by the user is kept",
+              r.returncode == 0 and exact(flatten(e.read_prefs()), changed_values))
+
+    with tempfile.TemporaryDirectory() as work:
+        e = Env(work)
+        e.write_defaults(prefs)
+        e.write_prefs({"homepage": "https://example.org/"})
+        e.run("apply")
+        p = e.read_prefs()
+        check("an existing custom homepage is kept and new-tab settings are applied",
+              p.get("homepage") == "https://example.org/"
+              and p.get("homepage_is_newtabpage") is False
+              and get(p, "brave.new_tab_page.shows_options") == 1)
 
 
 def main():
@@ -279,23 +404,22 @@ def main():
     test_setup()
 
     # The shipped file itself.
-    data = json.load(open(SHIPPED))
+    with open(SHIPPED) as f:
+        data = json.load(f)
     prefs = data["preferences"]
-    check("shipped defaults put vertical tabs on the right and hide tab close buttons",
-          prefs["brave.tabs.vertical_tabs_on_right"]["value"] is True
-          and prefs["brave.tabs.always_hide_tab_close_button"]["value"] is True)
-    banned = ("homepage", "history", "password", "sync", "account", "extensions")
-    values = [v for entry in prefs.values() for v in entry.values()]
-    values += list(data["recommended_policies"].values())
+    test_shipped(data)
+    banned = ("history", "password", "sync", "account", "extensions")
     check("shipped defaults carry no history, login, sync or account data",
-          not any(b in k for k in prefs for b in banned)
-          and all(isinstance(v, bool) for v in values))
-    r = subprocess.run([sys.executable, HELPER, "initial"], capture_output=True, text=True)
+          not any(b in k for k in prefs for b in banned))
+    with tempfile.TemporaryDirectory() as work:
+        e = Env(work)
+        with open(SHIPPED) as f:
+            defaults = json.load(f)
+        e.write_defaults(defaults["preferences"])
+        r = e.run("initial")
     init = json.loads(r.stdout)
-    check("initial_preferences nests the shipped defaults",
-          get(init, "brave.tabs.vertical_tabs_on_right") is True)
-    r = subprocess.run([sys.executable, HELPER, "policies"], capture_output=True, text=True)
-    check("policies output is a JSON object", isinstance(json.loads(r.stdout), dict))
+    check("initial_preferences nests exactly the shipped defaults",
+          r.returncode == 0 and exact(flatten(init), EXPECTED))
 
     print(f"{passed} passed, {failed} failed")
     return 1 if failed else 0

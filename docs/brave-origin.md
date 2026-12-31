@@ -1,18 +1,38 @@
 # Brave Origin defaults
 
-demiArch starts Brave Origin with a few settings of its own. For example, tabs are shown
-vertically on the right, and tabs have no close buttons. You can change any of these in
-Brave Origin's settings.
+demiArch starts Brave Origin with its own settings for tabs, bookmarks, startup and new tabs.
+All of them are ordinary browser settings. To change one, open Brave Origin's settings
+(`brave://settings`). demiArch does not change your fonts.
+
+## Default settings
+
+- **Tabs:** tabs appear vertically on the right, in a collapsed sidebar that expands when you
+  point at it. Each window remembers whether its sidebar is expanded. Tabs have no close
+  buttons, the toolbar has no button to show or hide the sidebar, and tabs are not grouped
+  into a tree. With vertical tabs, the window title bar does not show the page title.
+- **Bookmarks:** the bookmarks button and the bookmarks bar are hidden. If you show the
+  bookmarks bar, it includes tab groups.
+- **Toolbar and window:** the Labs button is pinned to the toolbar, the Home button is
+  hidden, and Brave uses the system window frame.
+- **Startup:** Brave opens a new tab when it starts, instead of restoring the previous session.
+- **Homepage and new tabs:** both open `http://127.0.0.1:8741/`, a page served by your own
+  computer. You need the local page server running for this page to open. If it is not
+  installed or is stopped, Brave shows an error on new tabs.
 
 ## What happens after an update
 
 Installing Brave Origin and running `demiarch update` or `demiarch rebuild` apply the
 current defaults. A setting you haven't changed gets the new default. A setting you changed
-stays the way you set it.
+stays the way you set it, even if you changed it back to Brave Origin's original setting.
 
-Some settings are recommended policies in `/etc/brave/policies/recommended/demiarch.json`.
-You can still override these in Brave Origin. A new profile gets the other settings from
-`/opt/brave-origin-bin/initial_preferences`, and existing profiles are updated directly.
+The first time demiArch applies a default, it changes that setting only if it is unset or
+still Brave Origin's own default. The homepage, whether your homepage is the new tab page,
+and what a new tab shows are each tracked separately.
+
+A new profile gets these settings from `/opt/brave-origin-bin/initial_preferences`, and
+existing profiles are updated directly in
+`~/.config/BraveSoftware/Brave-Origin/Default/Preferences`. A setting that demiArch stops
+shipping is left as it is.
 
 Close Brave Origin before applying defaults, because it saves its settings when it closes.
 If it was open during an update, close it and run `demiarch brave apply`. The next update
