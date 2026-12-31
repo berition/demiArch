@@ -24,6 +24,26 @@ Open **Settings → Displays** from the `dA` button or with `Super+Ctrl+Space`, 
   hardware set (EDID make, model, and serial) and auto-apply them when monitors
   are plugged in or unplugged.
 
+## SDR content in HDR
+
+When **Color / HDR** is set to **HDR** or **HDR (EDID)**, Displays shows two sliders:
+**SDR brightness** (0.5 to 3.0, default 1.2) and **SDR saturation** (0.0 to 2.0,
+default 1.0). These adjust normal desktop content while HDR is on. Click **Apply**
+to preview the change.
+
+If a monitor was already using HDR before these controls were added, open Displays
+and click **Apply** to save the new defaults.
+
+From the command line:
+
+```sh
+~/.config/hypr/display.sh set DP-1 --hdr on --sdr-brightness 1.2 --sdr-saturation 1.0 --sdr-eotf gamma22
+```
+
+`--sdr-eotf` accepts `gamma22` (default), `gamma22force`, `srgb`, `auto` and
+`default`. Hyprland's minimum and maximum SDR luminance settings default to 0.2 and
+80. None of these options are saved for non-HDR modes.
+
 ## Automatic HDR
 
 Automatic HDR switching for fullscreen apps is off by default. The **Automatic HDR**
@@ -100,7 +120,7 @@ over auto-detected defaults and survive updates.
 -- Reset in Displays, to go back to hardware.lua.
 -- primary: DP-1
 
-hl.monitor({ output = "DP-1", mode = "3840x2160@120.00", position = "0x0", scale = 1.5, transform = 0, vrr = 2, bitdepth = 10, cm = "hdr" })
+hl.monitor({ output = "DP-1", mode = "3840x2160@120.00", position = "0x0", scale = 1.5, transform = 0, vrr = 2, bitdepth = 10, cm = "hdr", sdr_eotf = "gamma22", sdrbrightness = 1.2, sdrsaturation = 1, sdr_min_luminance = 0.2, sdr_max_luminance = 80 })
 hl.monitor({ output = "HDMI-A-1", mode = "2560x1440@144.00", position = "2560x0", scale = 1, transform = 0 })
 ```
 

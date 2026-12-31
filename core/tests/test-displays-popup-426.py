@@ -451,5 +451,39 @@ class TestConfirmPopupRule(unittest.TestCase):
         self.assertIn("org.demiarch.float", utilities)
 
 
+@unittest.skipUnless(HAVE_DISPLAY, "needs a display (run under xvfb-run)")
+class TestHdrSdrControls(PopupTestCase):
+    def test_sdr_sliders_visible_only_for_hdr(self):
+        app = self.gui_window()
+        app.select_monitor("DP-1")
+        self.assertEqual(len(app.sdr_widgets), 4)
+
+        def assert_visibility(expected):
+            app.win.show_all()
+            self.assertEqual([w.get_visible() for w in app.sdr_widgets], [expected] * 4)
+
+        assert_visibility(False)
+        for cm in ("hdr", "hdredid"):
+            app.cm_combo.set_active_id(cm)
+            assert_visibility(True)
+            self.assertAlmostEqual(app.sdr_brightness_scale.get_value(), 1.2)
+        app.sdr_brightness_scale.set_value(1.5)
+        app.sdr_saturation_scale.set_value(0.75)
+        self.assertEqual(app.draft["DP-1"]["sdrbrightness"], 1.5)
+        self.assertEqual(app.draft["DP-1"]["sdrsaturation"], 0.75)
+
+        app.select_monitor("HDMI-A-1")
+        assert_visibility(False)
+        app.select_monitor("DP-1")
+        assert_visibility(True)
+        self.assertAlmostEqual(app.sdr_brightness_scale.get_value(), 1.5)
+        self.assertAlmostEqual(app.sdr_saturation_scale.get_value(), 0.75)
+
+        for cm in ("auto", "srgb", "wide", "edid"):
+            app.cm_combo.set_active_id("hdr")
+            app.cm_combo.set_active_id(cm)
+            assert_visibility(False)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

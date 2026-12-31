@@ -94,6 +94,8 @@ SCHEMA_DATA, OPTIONS, BY_KEY, CATEGORIES = load_schema()
 # The schema catalog records Hyprland's own defaults; visuals.lua ships automatic HDR off (#602).
 if "render:cm_auto_hdr" in BY_KEY:
     BY_KEY["render:cm_auto_hdr"]["default"] = 0
+if "render:cm_sdr_eotf" in BY_KEY:
+    BY_KEY["render:cm_sdr_eotf"]["default"] = "gamma22"
 
 # input.lua turns Num Lock on by default (#589).
 if "input:numlock_by_default" in BY_KEY:
