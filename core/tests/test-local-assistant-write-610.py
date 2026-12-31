@@ -152,6 +152,80 @@ class WriteTests(unittest.TestCase):
         self.assertNotIn("shell=True", source)
 
 
+    def test_undo_after_unverified_write(self):
+        key = "decoration:rounding"
+        for failure in ("error", "exception", "mismatch"):
+            with self.subTest(failure=failure):
+                self.tools.mcp.apply_setting(key, 1)
+                proposal = self.propose(key, 8)
+                original = self.tools.mcp.read_setting
+                count = [0]
+
+                def read(k):
+                    count[0] += 1
+                    if count[0] == 2:
+                        if failure == "exception":
+                            raise RuntimeError("read failed")
+                        if failure == "error":
+                            return {"error": "read failed"}
+                        return {"key": k, "value": 9}
+                    return original(k)
+
+                with mock.patch.object(self.tools.mcp, "read_setting", side_effect=read):
+                    message, undo = self.tools.confirm(proposal)
+                self.assertTrue(message.startswith("Error:"))
+                self.assertIsNotNone(undo)
+                self.assertEqual(self.value(key), 8)
+                self.tools.confirm(undo)
+                self.assertEqual(self.value(key), 1)
+
+                proposal = self.propose(key, 8)
+                count[0] = 0
+                with mock.patch.object(self.tools.mcp, "read_setting", side_effect=read):
+                    _, undo = self.tools.confirm(proposal)
+                self.tools.mcp.apply_setting(key, 3)
+                with self.assertRaisesRegex(tools_mod.Rejected, "changed elsewhere"):
+                    self.tools.confirm(undo)
+                self.assertEqual(self.value(key), 3)
+
+    def test_confirm_compares_booleans_strictly(self):
+        key = "decoration:rounding"
+        for current, expected in ((1, True), (True, 1), (0, False), (False, 0)):
+            with self.subTest(current=current, expected=expected):
+                proposal = self.propose(key, 8 if self.value(key) != 8 else 7)
+                proposal.old = expected
+                with mock.patch.object(self.tools.mcp, "read_setting",
+                                       return_value={"key": key, "value": current}), \
+                     mock.patch.object(self.tools.mcp, "apply_setting") as apply:
+                    with self.assertRaisesRegex(tools_mod.Rejected, "changed elsewhere"):
+                        self.tools.confirm(proposal)
+                    apply.assert_not_called()
+        self.assertTrue(tools_mod.same_value(True, True))
+        self.assertTrue(tools_mod.same_value(False, False))
+        self.assertFalse(tools_mod.same_value(True, False))
+
+    def test_server_refuses_change_between_client_check_and_write(self):
+        key = "decoration:rounding"
+        self.tools.mcp.apply_setting(key, 1)
+        proposal = self.propose(key, 8)
+        original = self.tools.mcp.apply_setting
+
+        def racing(k, value, expect=None):
+            original(k, 3)
+            return original(k, value, expect=expect)
+
+        with mock.patch.object(self.tools.mcp, "apply_setting", side_effect=racing):
+            with self.assertRaisesRegex(tools_mod.Rejected, "changed elsewhere"):
+                self.tools.confirm(proposal)
+        self.assertEqual(self.value(key), 3)
+
+        _, undo = self.tools.confirm(self.propose(key, 8))
+        with mock.patch.object(self.tools.mcp, "apply_setting", side_effect=racing):
+            with self.assertRaisesRegex(tools_mod.Rejected, "changed elsewhere"):
+                self.tools.confirm(undo)
+        self.assertEqual(self.value(key), 3)
+
+
 class WindowUndoTests(unittest.TestCase):
     def setUp(self):
         if MCP_ROOT is None:
@@ -333,9 +407,9 @@ class WindowUndoTests(unittest.TestCase):
         events = []
         apply, read = mcp.apply_setting, mcp.read_setting
 
-        def tracked_apply(key, value):
+        def tracked_apply(key, value, expect=None):
             events.append(("apply", key, value, threading.current_thread() is threading.main_thread()))
-            return apply(key, value)
+            return apply(key, value, expect=expect)
 
         def tracked_read(key):
             result = read(key)
@@ -373,7 +447,7 @@ class WindowUndoTests(unittest.TestCase):
         self.assertEqual(self.visible_buttons(cancelled[0]), [])
         self.assertEqual(mcp.read_setting("general:border_size")["value"], 3)
 
-    def test_apply_and_readback_errors_remove_buttons(self):
+    def test_readback_errors_keep_guarded_undo(self):
         chat = self.open_chat()
         mcp = chat.tools.mcp
         for failure in ("apply", "mismatch", "readback"):
@@ -383,10 +457,10 @@ class WindowUndoTests(unittest.TestCase):
                 applied = {"value": False}
                 original_apply = mcp.apply_setting
 
-                def apply(key, value):
+                def apply(key, value, expect=None):
                     if failure == "apply":
                         return {"error": "write failed"}
-                    result = original_apply(key, value)
+                    result = original_apply(key, value, expect=expect)
                     applied["value"] = True
                     return result
 
@@ -401,8 +475,12 @@ class WindowUndoTests(unittest.TestCase):
                      mock.patch.object(mcp, "read_setting", side_effect=read):
                     self.run_main(chat, lambda: entry[2][0].clicked(),
                                   lambda: entry[3].get_text().startswith("Error:"))
-                self.assertEqual(self.visible_buttons(entry[0]), [])
-                self.assertIsNone(entry[1].undo_action)
+                if failure == "apply":
+                    self.assertEqual(self.visible_buttons(entry[0]), [])
+                    self.assertIsNone(entry[1].undo_action)
+                else:
+                    self.assertEqual(self.visible_buttons(entry[0]), [("Undo", True)])
+                    self.assertIsNotNone(entry[1].undo_action)
                 message = entry[3].get_text()
                 expected = {
                     "apply": "Could not apply the change: write failed",
@@ -450,13 +528,35 @@ class WindowUndoTests(unittest.TestCase):
         self.assertEqual(self.visible_buttons(first[0]), [("Undo", True)])
         self.assertEqual(mcp.read_setting("general:border_size")["value"], 3)
 
-        # A model tool call uses the same existing card.
+        # A model tool call without an explicit user undo request changes nothing.
         streams = [[{"message": {"tool_calls": [call("undo_last_change")]}, "done": True}]]
         chat.model = "test-model"
         chat.port = 1
         chat.cache = (assistant.current_mode(), [])
         with mock.patch.object(assistant, "stream", side_effect=lambda *a, **k: iter(streams.pop(0))):
             self.run_main(chat, lambda: self.say(chat, "Please reverse what we just did"),
+                          lambda: chat.op is None and any(
+                              "use the Undo button" in text for text in self.texts(chat.messages)))
+        self.assertEqual(mcp.read_setting("decoration:rounding")["value"], 7)
+        self.assertEqual(self.visible_buttons(first[0]), [("Undo", True)])
+        self.assertEqual([entry[0] for entry in chat.cards], cards)
+
+        # Exercise the model completion path with a matching user message as well.
+        streams = [[{"message": {"tool_calls": [call("undo_last_change")]}, "done": True}]]
+        original_pattern = assistant.UNDO_REQUEST
+
+        class DeferFirstCheck:
+            calls = 0
+
+            def fullmatch(self, text):
+                self.calls += 1
+                if self.calls == 1:
+                    return None
+                return original_pattern.fullmatch(text)
+
+        with mock.patch.object(assistant, "UNDO_REQUEST", DeferFirstCheck()), \
+             mock.patch.object(assistant, "stream", side_effect=lambda *a, **k: iter(streams.pop(0))):
+            self.run_main(chat, lambda: self.say(chat, "undo"),
                           lambda: first[3].get_text() == "Restored")
         self.assertNotIn("Assistant: Review the proposed action below. Nothing has been changed.",
                          self.texts(chat.messages))

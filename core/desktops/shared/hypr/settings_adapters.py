@@ -45,6 +45,15 @@ def script(name):
     return os.path.join(HERE, name)
 
 
+_UNSET = object()
+
+
+def same_setting_value(current, expected):
+    if isinstance(current, bool) or isinstance(expected, bool):
+        return type(current) is bool and type(expected) is bool and current == expected
+    return current == expected
+
+
 class Registry:
     def __init__(self):
         self.sw = load_module("settings-window.py")
@@ -436,7 +445,8 @@ class Writer(Adapters):
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             fh.write(line)
 
-    def set_setting(self, key, value, preview=False, allow_advanced=False, detail=False):
+    def set_setting(self, key, value, preview=False, allow_advanced=False, detail=False,
+                    expect=_UNSET):
         with self.lock:
             entry = self.registry.resolve(key) if isinstance(key, str) else None
             record = {
@@ -500,6 +510,8 @@ class Writer(Adapters):
 
             old = self.current(entry)
             record["old_value"] = old
+            if expect is not _UNSET and not same_setting_value(old, expect):
+                return refuse(f"{entry['id']} was changed elsewhere; nothing was changed")
             code, message = self.preview_backend(backend, target, value)
             if code != 0:
                 return refuse(message or f"{entry['id']}: invalid value")
@@ -559,6 +571,8 @@ class Writer(Adapters):
                     self.audit(dict(record, result="pending"))
                 except OSError as err:
                     return {"error": f"the audit log is not writable; nothing was changed: {err}"}
+                if expect is not _UNSET and not same_setting_value(self.current(entry), expect):
+                    return refuse(f"{entry['id']} was changed elsewhere; nothing was changed")
                 code, out, err = self.apply_backend(backend, target, value)
                 if code != 0:
                     message = (err or out).strip() or f"{entry['id']}: the backend failed"

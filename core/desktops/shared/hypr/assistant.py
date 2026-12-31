@@ -1337,7 +1337,11 @@ class ChatWindow:
             if isinstance(undo_request, UndoNothing):
                 text = "There's nothing to undo in this session."
             elif undo_request is not None:
-                text = "Restoring the last setting change."
+                if UNDO_REQUEST.fullmatch(question):
+                    text = "Restoring the last setting change."
+                else:
+                    text = ("Nothing was changed. To undo the last change, "
+                            "use the Undo button on its card.")
             if text or error is None:
                 self.history.extend([
                     {"role": "user", "content": question},
@@ -1388,7 +1392,8 @@ class ChatWindow:
 
             box.show_all()
             self.set_busy(False)
-            if undo_request is not None and not isinstance(undo_request, UndoNothing):
+            if (undo_request is not None and not isinstance(undo_request, UndoNothing)
+                    and error is None and UNDO_REQUEST.fullmatch(question)):
                 if not self.confirm_proposal(undo_request):
                     answer.set_text("Assistant: There's nothing to undo in this session.")
             self.follow_end()
