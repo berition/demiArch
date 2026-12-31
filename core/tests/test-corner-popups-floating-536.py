@@ -1947,14 +1947,14 @@ class FirstVisibleFrameTests(unittest.TestCase):
 
     def test_calendar_single_launch_first_map_equals_final_and_rejects_y46(self):
         mon_4k = self._monitor([0, 44, 0, 44])
-        # A shifted y=43 frame must never be revealed; only final y=48 (border=0) reveals.
+        # A shifted y=43 frame must never be revealed; only final y=52 (8px gap, border=0) reveals.
         hidden = self._simulate(
             "calendar", "org.demiarch.panel.calendar", mon_4k,
             [([1123, 43], [314, 420])], (314, 420), content_ready=True, app_id="calendar",
         )
         self._assert_first_visible_final(hidden, mon_4k, "calendar", (314, 420))
         first = self._first_visible(hidden)
-        self.assertEqual(first["rect"], [1123, 48, 314, 420])
+        self.assertEqual(first["rect"], [1123, 52, 314, 420])
 
         mon_1080 = {
             "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
@@ -1962,10 +1962,10 @@ class FirstVisibleFrameTests(unittest.TestCase):
         }
         log_1080 = self._simulate(
             "calendar", "org.demiarch.panel.calendar", mon_1080,
-            [([803, 48], [314, 420])], (314, 420), content_ready=True, app_id="calendar",
+            [([803, 52], [314, 420])], (314, 420), content_ready=True, app_id="calendar",
         )
         self._assert_first_visible_final(log_1080, mon_1080, "calendar", (314, 420))
-        self.assertEqual(self._first_visible(log_1080)["rect"], [803, 48, 314, 420])
+        self.assertEqual(self._first_visible(log_1080)["rect"], [803, 52, 314, 420])
 
     def test_calendar_cancel_after_map_before_reveal_hides_and_exits_promptly(self):
         import signal, subprocess, tempfile, time
