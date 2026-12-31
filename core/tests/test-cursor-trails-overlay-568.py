@@ -557,12 +557,16 @@ class GTKTest(Base):
         self.assertEqual(set(view.windows), {0, 1})
         for name, expected in (
             ("set_layer", "overlay"),
-            ("set_exclusive_zone", 0),
+            ("set_exclusive_zone", -1),
             ("set_keyboard_mode", "none"),
         ):
             calls = [call for call in layer.calls if call[0] == name]
             self.assertEqual(len(calls), 2)
             self.assertTrue(all(call[2] == expected for call in calls))
+        anchor_calls = [call for call in layer.calls if call[0] == "set_anchor"]
+        self.assertEqual(len(anchor_calls), 8)
+        self.assertEqual({call[2] for call in anchor_calls}, {"top", "bottom", "left", "right"})
+        self.assertTrue(all(call[3] is True for call in anchor_calls))
 
         for record in view.windows.values():
             win = record["window"]

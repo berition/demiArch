@@ -984,6 +984,8 @@ def window_capture_state(address, clients):
             "initial_class": str(client.get("initialClass") or ""),
             "pid": client.get("pid"),
             "xwayland": bool(client.get("xwayland")),
+            "floating": bool(client.get("floating")),
+            "fullscreen": int(client.get("fullscreen") or 0),
         }
     return {"present": False}
 
@@ -1052,6 +1054,10 @@ def write_frame_meta(address, *, capture_rect=None, state=None, method=None):
         if state.get("pid") is not None:
             payload["pid"] = state["pid"]
         payload["xwayland"] = bool(state.get("xwayland"))
+        if "floating" in state:
+            payload["floating"] = bool(state["floating"])
+        if "fullscreen" in state:
+            payload["fullscreen"] = int(state["fullscreen"] or 0)
     try:
         _atomic_write_json(meta_path, payload)
         return True
@@ -1084,9 +1090,17 @@ def validate_cached_frame(meta, source_rect, live_state=None, tolerance=2.0):
         l_cls = str(live_state.get("class") or "").strip().lower()
         if m_cls and l_cls and m_cls != l_cls:
             return "stale_frame_class"
+        # minimize.sh floats tiled windows and un-maximizes maximized/fullscreen windows while
+        # they are hidden, then restores their saved geometry after the restore overlay finishes.
+        # Their live hidden size intentionally differs from window_rect; source_rect still checks
+        # the restore geometry against capture_rect below.
+        hidden_geometry_differs = (
+            meta.get("floating") is False
+            or meta.get("fullscreen") in (1, 2)
+        )
         w_meta = meta.get("window_rect")
         w_live = live_state.get("rect")
-        if isinstance(w_meta, dict) and w_live is not None:
+        if not hidden_geometry_differs and isinstance(w_meta, dict) and w_live is not None:
             try:
                 mw, mh = float(w_meta["w"]), float(w_meta["h"])
             except (KeyError, TypeError, ValueError):

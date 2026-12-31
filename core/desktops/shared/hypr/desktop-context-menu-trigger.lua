@@ -37,6 +37,13 @@ M.BOTTOM_INPUT_NAMESPACES = {
   ["demiarch-bar-bottom"] = true,
 }
 
+-- Click-through overlays carry an empty Wayland input region, so they never take clicks.
+M.CLICK_THROUGH_NAMESPACES = {
+  ["demiarch-cursor-trails"] = true,
+  ["demiarch-magic-lamp"] = true,
+  ["demiarch-display-identify"] = true,
+}
+
 local function num(v, default)
   v = tonumber(v)
   if v == nil then return default end
@@ -135,6 +142,7 @@ local function layer_blocks(layer, mon, x, y)
   if lm ~= nil and mon.name ~= nil and lm ~= tostring(mon.name) then return false end
   local level = num(layer.layer, -1)
   local ns = tostring(layer.namespace or "")
+  if M.CLICK_THROUGH_NAMESPACES[ns] then return false end
   local above = level == M.LAYER_TOP or level == M.LAYER_OVERLAY
   if not above and not M.BOTTOM_INPUT_NAMESPACES[ns] then return false end
   -- Layer geometry is relative to its monitor.
@@ -144,25 +152,36 @@ local function layer_blocks(layer, mon, x, y)
 end
 
 -- Decide for a snapshot: { cursor, monitor, windows, layers, border_size, hyprbars }.
--- Returns "open" when the pointer is on visible, unobstructed empty desktop, else "pass".
-function M.decide(s)
+-- Returns "open", nil on visible unobstructed empty desktop, else "pass", reason.
+function M.decide_reason(s)
   local cur, mon = s.cursor, s.monitor
-  if not is_object(cur) or not is_object(mon) then return "pass" end
+  if not is_object(cur) or not is_object(mon) then return "pass", "bad_snapshot" end
   local x, y = tonumber(cur.x), tonumber(cur.y)
-  if x == nil or y == nil then return "pass" end
+  if x == nil or y == nil then return "pass", "bad_cursor" end
 
   for _, layer in ipairs(s.layers or {}) do
-    if layer_blocks(layer, mon, x, y) then return "pass" end
+    if layer_blocks(layer, mon, x, y) then
+      return "pass", "layer:" .. tostring(layer.namespace or "")
+    end
   end
 
   for _, win in ipairs(s.windows or {}) do
     if M.window_on_monitor(win, mon) then
-      if num(win.fullscreen, 0) == M.FSMODE_FULLSCREEN then return "pass" end
+      if num(win.fullscreen, 0) == M.FSMODE_FULLSCREEN then
+        return "pass", "fullscreen:" .. tostring(win.class or "")
+      end
       local rx, ry, rw, rh = M.window_rect(win, s.border_size, s.hyprbars)
-      if inside(x, y, rx, ry, rw, rh) then return "pass" end
+      if inside(x, y, rx, ry, rw, rh) then
+        return "pass", "window:" .. tostring(win.class or "")
+      end
     end
   end
-  return "open"
+  return "open", nil
+end
+
+function M.decide(s)
+  local decision = M.decide_reason(s)
+  return decision
 end
 
 -- ── Live Hyprland side ──────────────────────────────────────────────────────────────────
@@ -243,15 +262,41 @@ function M.request_open(x, y, monitor)
   return os.execute("kill -USR1 " .. pid) == true
 end
 
+local function record_last_reject(reason, cur, mon)
+  local rt, id = runtime_dir(), uid()
+  if rt == nil or id == nil then return end
+  local path = string.format("%s/demiarch-desktop-menu.%s.last", rt, id)
+  local f = io.open(path, "w")
+  if f == nil then return end
+  local x = cur and tonumber(cur.x) or -1
+  local y = cur and tonumber(cur.y) or -1
+  local mname = ""
+  if mon ~= nil then pcall(function() mname = tostring(mon.name or "") end) end
+  f:write(string.format("reject reason=%s pos=%.0f,%.0f mon=%s\n", tostring(reason), x, y, mname))
+  f:close()
+end
+
 function M.on_right_click()
-  local ok, decision = pcall(function() return M.decide(M.snapshot()) end)
-  if not ok or decision ~= "open" then return M.PASS end
+  local snap = nil
+  local ok, decision, reason = pcall(function()
+    snap = M.snapshot()
+    return M.decide_reason(snap)
+  end)
+  if not ok then
+    pcall(record_last_reject, "error:" .. tostring(decision), nil, nil)
+    return M.PASS
+  end
+  if decision ~= "open" then
+    pcall(record_last_reject, reason or "pass", snap and snap.cursor, snap and snap.monitor)
+    return M.PASS
+  end
   local cur = hl.get_cursor_pos()
   local mon = hl.get_monitor_at_cursor()
   local name = nil
   if mon ~= nil then pcall(function() name = mon.name end) end
   local sent_ok, sent = pcall(M.request_open, cur.x, cur.y, name)
   if not sent_ok or not sent then
+    pcall(record_last_reject, "daemon_unreachable", cur, mon)
     -- Daemon not reachable: leave the click to the BOTTOM catcher.
     return M.PASS
   end

@@ -597,6 +597,14 @@ check("outside TOP layer opens", M.decide(snap(900, 200, {}, { top })), "open")
 local overlay = { namespace = "launcher", layer = 3, x = 0, y = 0, w = 3840, h = 2160,
                   monitor = { name = "DP-1" } }
 check("OVERLAY layer passes", M.decide(snap(200, 200, {}, { overlay })), "pass")
+local d_ov, r_ov = M.decide_reason(snap(200, 200, {}, { overlay }))
+check("OVERLAY reason names layer", d_ov .. ":" .. tostring(r_ov), "pass:layer:launcher")
+local trails = { namespace = "demiarch-cursor-trails", layer = 3, x = 0, y = 0, w = 3840, h = 2160,
+                 monitor = { name = "DP-1" } }
+local lamp = { namespace = "demiarch-magic-lamp", layer = 3, x = 0, y = 0, w = 3840, h = 2160,
+               monitor = { name = "DP-1" } }
+check("click-through cursor trails overlay does not block", M.decide(snap(200, 200, {}, { trails })), "open")
+check("click-through magic lamp overlay does not block", M.decide(snap(200, 200, {}, { lamp })), "open")
 local bar = { namespace = "demiarch-bar-top", layer = 1, x = 20, y = 8, w = 300, h = 36,
               monitor = { name = "DP-1" } }
 check("bar pill passes", M.decide(snap(100, 20, {}, { bar })), "pass")
