@@ -26,6 +26,7 @@ overview; these pages go into more detail where a guide needs it.
   profiles, and CLI reference.
 - [demiarch-bar](demiarch-bar.md) — the native GTK3 desktop bar: layout,
   settings, and CLI reference.
+- [Brave Origin defaults](brave-origin.md) — which browser settings demiArch ships and how to change them.
 - [Automatic updates](automatic-updates.md) — turn background updates on or off
   and choose when they run.
 - [Keeping the system current](../README.md#after-install) — `demiarch update`
