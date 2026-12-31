@@ -30,6 +30,39 @@ def change_existing(cfg, change):
     cfg.pop("existing_change")
 
 
+def change_blank(cfg, root, change):
+    disk = next(n for n in planner.walk(cfg["lsblk"]["blockdevices"]) if n["path"] == "/dev/sda")
+    if change == "backup":
+        image = copy.deepcopy(planner.FIXTURES["single"]["sfdisk"]["/dev/sda"])
+        image["partitiontable"].update(device="/dev/sda", sectorsize=disk["log-sec"], partitions=[])
+        if root is None:
+            cfg.setdefault("backup_tests", {})["/dev/sda"] = image["partitiontable"]
+        else:
+            h = planner.AdvancedDiskTests()
+            h.cfg = cfg
+            write_backup_only(h, root / "dev/sda", disk, image["partitiontable"])
+    elif change == "signature":
+        cfg["blkid"]["/dev/sda"] = {"PTTYPE": "gpt", "PTUUID": str(uuid.UUID(int=55))}
+    elif change == "filesystem":
+        cfg["blkid"]["/dev/sda"] = {"TYPE": "ext4", "UUID": str(uuid.UUID(int=56))}
+    elif change == "child":
+        child = copy.deepcopy(planner.FIXTURES["single"]["lsblk"]["blockdevices"][0]["children"][0])
+        child.update(mountpoints=[])
+        disk["children"] = [child]
+        if root is not None:
+            (root / child["path"].lstrip("/")).touch()
+            (root / "sys/class/block" / child["kname"] / "holders").mkdir(parents=True, exist_ok=True)
+    else:
+        raise AssertionError(change)
+
+
+def write_backup_only(h, path, disk, table):
+    with open(path, "r+b") as f:
+        h.write_gpt(f, disk, table)
+        f.seek(0)
+        f.write(bytes(1024 * 1024))
+
+
 def mock_main():
     name = Path(sys.argv[0]).name
     args = sys.argv[1:]
@@ -140,6 +173,29 @@ def mock_main():
         save()
         return
 
+    if name == "sfdisk" and len(args) == 5 \
+            and args[:4] == ["--wipe", "never", "--wipe-partitions", "never"]:
+        script = sys.stdin.read()
+        record(script)
+        if cfg.get("fail") == "sfdisk-gpt":
+            sys.exit(1)
+        if script != "label: gpt\n":
+            sys.exit(98)
+        diskpath = args[-1]
+        disk = find(diskpath)
+        ss = disk["log-sec"]
+        ident = str(uuid.UUID(int=0x777))
+        table = {"label": "gpt", "id": ident, "device": diskpath, "unit": "sectors",
+                 "firstlba": 1048576 // ss, "lastlba": disk["size"] // ss - 2 - 16384 // ss,
+                 "sectorsize": ss, "partitions": []}
+        cfg["sfdisk"][diskpath] = {"partitiontable": table}
+        disk.update(pttype="gpt", ptuuid=ident)
+        cfg["blkid"][diskpath] = {"PTTYPE": "gpt", "PTUUID": ident}
+        with open(root / diskpath.lstrip("/"), "r+b") as f:
+            helper.write_gpt(f, disk, table)
+        save()
+        return
+
     if name == "sfdisk" and len(args) == 4 and args[0] == "--part-label":
         record()
         if cfg.get("fail") == "sfdisk-part-label":
@@ -234,7 +290,7 @@ def mock_main():
 
 def write_commands(commands):
     return [c for c in commands
-            if c[0] not in ("lsblk", "blkid", "mdir")
+            if c[0] not in ("lsblk", "blkid", "mdir", "blank-final-refresh", "blank-check-passed")
             and not (c[0] == "sfdisk" and c[1:2] == ["--json"])]
 
 
@@ -474,21 +530,103 @@ class AdvancedExecutorTests(unittest.TestCase):
         self.assertIn("Dry run: nothing was changed.", r.stdout)
         self.assertEqual(self.writes, [])
 
-    def test_unsupported_layouts_are_refused_during_planning(self):
-        cases = [
-            ("blank", "/ /dev/sda rest\n",
-             "/dev/sda has no partition table; Advanced mode cannot install onto a blank disk yet"),
-        ]
-        for fixture, plan, message in cases:
-            with self.subTest(plan=plan, fixture=fixture):
-                self.use_fixture(fixture)
-                self.refused(message, plan=plan)
-                self.assertNotIn("Firmware boot entry:", self.out)
-                r = self.run_exec(plan=plan, args=["--advanced", "--dry-run", "--plan", "PLAN"])
-                self.assertEqual(r.returncode, 0, self.out)
-                self.assertIn("This plan cannot be installed by the current version:", r.stdout)
-                self.assertIn(message, r.stdout)
-                self.assertEqual(self.writes, [])
+    def blank_trace(self):
+        script = self.d.base / "blank-change.py"
+        script.write_text(
+            "import importlib.util, json, os, sys\n"
+            "from pathlib import Path\n"
+
+            f"spec2 = importlib.util.spec_from_file_location('ex', {str(Path(__file__).resolve())!r})\n"
+            "e = importlib.util.module_from_spec(spec2)\n"
+            "spec2.loader.exec_module(e)\n"
+            "state = Path(os.environ['ADV_TEST_DIR']) / 'machine.json'\n"
+            "cfg = json.loads(state.read_text())\n"
+            "root = Path(os.environ['DEMIARCH_SYSROOT'])\n"
+            "e.change_blank(cfg, root, sys.argv[1])\n"
+            "state.write_text(json.dumps(cfg))\n")
+        with (self.repo / "core/lib/advanced-disks-exec.sh").open("a") as f:
+            f.write(r"""
+eval "$(declare -f ax_init_blank | sed '1s/^ax_init_blank /test_original_ax_init_blank /')"
+eval "$(declare -f adv_check_blank | sed '1s/^adv_check_blank /test_original_adv_check_blank /')"
+ax_init_blank() {
+  printf '["blank-final-refresh","%s"]\n' "$1" >> "$ADV_TEST_DIR/commands"
+  if [[ -r $ADV_TEST_DIR/blank-change ]]; then
+    python3 "$ADV_TEST_DIR/blank-change.py" "$(cat "$ADV_TEST_DIR/blank-change")"
+  fi
+  test_original_ax_init_blank "$@"
+}
+adv_check_blank() {
+  test_original_adv_check_blank "$@"
+  printf '["blank-check-passed","%s"]\n' "$1" >> "$ADV_TEST_DIR/commands"
+}
+""")
+
+    def test_blank_disk_plans_and_creates_gpt_before_partitions(self):
+        self.use_fixture("blank")
+        plan = "/ /dev/sda rest\n"
+        r = self.run_exec(plan=plan, args=["--advanced", "--dry-run", "--plan", "PLAN"])
+        self.assertEqual(r.returncode, 0, self.out)
+        self.assertIn("new GPT partition table on /dev/sda", r.stdout)
+        self.assertIn("printf 'label: gpt\\n1 : start=2048", r.stdout)
+        self.assertNotIn("This plan cannot be installed by the current version:", r.stdout)
+        self.assertEqual(self.writes, [])
+
+        self.blank_trace()
+        r = self.run_exec(plan=plan, answers=["no"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("A new GPT partition table will be created on /dev/sda.", self.out)
+        self.assertEqual(self.writes, [], self.out)
+
+        self.use_fixture("blank")
+        r = self.run_exec(plan=plan, answers=["/dev/sda"],
+                          extra={"DEMIARCH_ADVANCED_STOP_AFTER": "mount"})
+        self.assertEqual(r.returncode, 0, self.out)
+        label = ["sfdisk", "--wipe", "never", "--wipe-partitions", "never", "/dev/sda", "label: gpt\n"]
+        self.assertEqual(self.writes[0], label, self.out)
+        self.assertEqual(self.writes[1], ["udevadm", "settle"], self.out)
+        self.assertEqual(self.writes[2][:6],
+                         ["sfdisk", "--append", "--wipe", "never", "--wipe-partitions", "never"])
+        index = self.commands.index(label)
+        self.assertEqual(self.commands[index - 1], ["blank-check-passed", "/dev/sda"], self.commands)
+        refresh = self.commands.index(["blank-final-refresh", "/dev/sda"])
+        self.assertLess(refresh, index - 1)
+        self.assertEqual(self.commands[refresh + 1][0], "lsblk")
+        state = json.loads((self.d.base / "machine.json").read_text())
+        table = state["sfdisk"]["/dev/sda"]["partitiontable"]
+        self.assertEqual(table["label"], "gpt")
+        self.assertEqual([p["node"] for p in table["partitions"]], ["/dev/sda1", "/dev/sda2"])
+        run_state = (self.d.root / "run/demiarch-advanced/created").read_text()
+        self.assertIn(table["id"].upper(), run_state.upper())
+        self.assertIn(["mount", "/dev/sda2", "/mnt"], self.writes)
+
+    def test_blank_disk_with_backup_gpt_signatures_or_children_is_refused(self):
+        messages = {
+            "backup": "is not completely empty and has no valid GPT partition table",
+            "signature": "has existing contents but no readable GPT partition table",
+            "filesystem": "contains ext4 directly on the whole disk",
+            "child": "has existing devices but no readable GPT partition table",
+        }
+        for change, message in messages.items():
+            with self.subTest(change=change, when="planning"):
+                self.use_fixture("blank")
+                change_blank(self.d.cfg, None, change)
+                self.refused(message, plan="/ /dev/sda rest\n", answers=["/dev/sda"])
+
+        self.blank_trace()
+        for change, message in messages.items():
+            with self.subTest(change=change, when="execution"):
+                self.use_fixture("blank")
+                (self.d.base / "blank-change").write_text(change)
+                self.refused(message, plan="/ /dev/sda rest\n", answers=["/dev/sda"])
+                self.assertIn(["blank-final-refresh", "/dev/sda"], self.commands)
+
+    def test_blank_disk_gpt_creation_failure_stops(self):
+        self.use_fixture("blank")
+        self.d.cfg["fail"] = "sfdisk-gpt"
+        r = self.run_exec(plan="/ /dev/sda rest\n", answers=["/dev/sda"])
+        self.assertNotEqual(r.returncode, 0, self.out)
+        self.assertIn("could not create a GPT partition table on /dev/sda", self.out)
+        self.assertEqual([c[0] for c in self.writes], ["sfdisk"], self.out)
 
     def test_new_home_and_swap_in_free_space(self):
         plan = "/ /dev/sda 25GiB\n/home /dev/sda 2GiB\nswap /dev/sda 2GiB\n"
@@ -602,7 +740,7 @@ class AdvancedExecutorTests(unittest.TestCase):
         root = "/ /dev/sda1 format"
         cases = [
             (["/ /dev/sda3 format"], None, "root (/) on /dev/sda3 is 2147483648 bytes"),
-            ([root, "/home /dev/sda4 keep"], None, "ntfs is not a supported filesystem"),
+            ([root, "/home /dev/sda4 keep"], None, "/dev/sda4 contains ntfs and is read-only here"),
             ([root, "/home /dev/sda9 keep"], None, "device not found: /dev/sda9"),
             (["/ /dev/sda format"], None, "/dev/sda is not a partition"),
             ([root, "/home /dev/sda keep"], None, "/dev/sda is not a partition"),

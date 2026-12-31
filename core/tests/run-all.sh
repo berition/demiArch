@@ -164,6 +164,7 @@ standalone=(
   test-reduced-effects-vaapi-531
   test-settings-windows-326
   test-settings-window-661
+  test-settings-rows-743
   test-settings-mcp-700
   test-settings-mcp-write-700
   test-settings-mcp-system-700

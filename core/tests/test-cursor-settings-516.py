@@ -1105,6 +1105,10 @@ def _edge_controls(card, Gtk):
 
     def kinds(widget):
         found = []
+        parent = widget.get_parent()
+        if type(parent).__name__ == "ResetSlot" and (
+                widget is parent.placeholder or not widget.get_visible()):
+            return found
         k = _kind(widget, Gtk)
         if k:
             found.append(k)
@@ -1192,6 +1196,37 @@ def trails_gui_check(env, cards, Gtk):
         switch.set_active(True)
         pump()
         check("#568: GTK3 window: cursor trails switch turns trails on", saved()["enabled"])
+        trail_rows = [w for w in card.get_children()
+                      if str(getattr(w, "demiarch_row_id", "")).startswith("trails-")]
+        by_id = {w.demiarch_row_id: w for w in trail_rows}
+        enabled_row = by_id["trails-enabled"]
+        check("#743: GTK3 window: cursor trails use shared Reset slots and accent bars",
+              len(trail_rows) == 5
+              and type(card).__name__ == "SettingsCard"
+              and all(type(w.reset_slot).__name__ == "ResetSlot"
+                      and type(w.modified_indicator).__name__ == "ModifiedIndicator"
+                      and w.modified_indicator.get_parent() is card for w in trail_rows)
+              and enabled_row.modified_indicator.get_visible()
+              and enabled_row.reset_button.get_visible()
+              and not any(isinstance(w, Gtk.Label) and w.get_text() == "Modified" for w in labels))
+        enabled_row.reset_button.clicked()
+        pump()
+        check("#743: GTK3 window: cursor trails Reset restores the shipped default",
+              saved()["enabled"] is False and saved()["preset"] == "builtin:ribbon"
+              and not switch.get_active()
+              and not any(w.modified_indicator.get_visible() or w.reset_button.get_visible()
+                          for w in trail_rows), str(saved()))
+        size.set_value(12)
+        pump(0.3)
+        check("#743: GTK3 window: a changed cursor trail size marks its row",
+              by_id["trails-size"].modified_indicator.get_visible()
+              and by_id["trails-size"].reset_button.get_visible())
+        size.set_value(9)
+        pump(0.3)
+        check("#743: GTK3 window: cursor trail size equal to default is not modified",
+              not any(w.modified_indicator.get_visible() for w in trail_rows), str(saved()))
+        switch.set_active(True)
+        pump()
         size.set_value(12)
         amount.set_value(180)
         fade.set_value(900)

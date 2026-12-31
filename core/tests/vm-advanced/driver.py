@@ -25,6 +25,7 @@ import images  # noqa: E402
 SCENARIOS = {
     "multi": ("multi", []),
     "multi-nvme": ("multi", ["--nvme"]),
+    "blank": ("blank", []),
     "dualboot": ("dualboot", []),
     "dualboot-format-root": ("dualboot", ["--format-root"]),
 }

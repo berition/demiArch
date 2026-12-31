@@ -355,8 +355,8 @@ check("windows: shows live gaps 8 and 16, wobble on",
       rows["general:gaps_in"]["widget"].get_text() == "8"
       and rows["general:gaps_out"]["widget"].get_text() == "16"
       and rows["decoration:wobble:enabled"]["widget"].get_active())
-check("windows: Default buttons are insensitive while nothing is overridden",
-      not any(info["reset"].get_sensitive() for info in rows.values()))
+check("windows: Reset buttons are hidden and insensitive while nothing is overridden",
+      all(info["reset"].get_label() == "Reset" and not info["reset"].get_sensitive() and not info["reset"].get_visible() for info in rows.values()))
 
 before = reloads()
 rows["general:border_size"]["widget"].set_value(5)
@@ -398,7 +398,7 @@ check("windows: a change made in Advanced shows in the Windows panel",
 # Per-row Default removes just that override.
 rows["general:border_size"]["reset"].clicked()
 pump()
-check("windows: Default button removes the border override only",
+check("windows: Reset button removes the border override only",
       "general:border_size" not in saved() and "border_size" not in lua()
       and rows["general:border_size"]["widget"].get_value_as_int() == 3
       and saved().get("decoration:rounding") == 2,
@@ -511,7 +511,7 @@ check("keyboard: changes made in Advanced show in the Keyboard panel",
 
 trows["input:touchpad:tap-to-click"]["reset"].clicked()
 pump()
-check("keyboard: Default button removes only the tap-to-click override",
+check("keyboard: Reset button removes only the tap-to-click override",
       "input:touchpad:tap-to-click" not in saved()
       and trows["input:touchpad:tap-to-click"]["widget"].get_active()
       and saved().get("input:sensitivity") == 0.4, str(saved()))

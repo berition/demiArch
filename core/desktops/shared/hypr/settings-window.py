@@ -356,6 +356,7 @@ class SettingsShell:
             layout.build()
             self.layouts[page] = layout
             self._search_module.bind_panel(self, sys.modules[__name__], page)
+            self.dg.install_settings_row_styles(widget)
         self.stack.set_visible_child_name(page)
         self.current = page
         self.record_page(page)
@@ -926,6 +927,12 @@ class PageLayout:
             line.show_all()
             return
         _detach(widget)
+        if self.page == "login" and getattr(widget, "modified_indicator", None) is not None:
+            holder = self.dg.SettingsCard(spacing=0)
+            holder.pack_start(widget, False, False, 0)
+            self.advanced.add_item(holder)
+            holder.show_all()
+            return
         self.advanced.add_item(widget)
         widget.show_all()
 

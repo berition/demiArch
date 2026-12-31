@@ -555,7 +555,7 @@ print("GUI_RESET_OK")
             cmd = ["xvfb-run", "-a", *cmd]
         res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
         check(
-            "gui reset & apply: apply reveals Modified/Reset immediately; reset refreshes live_values after reload",
+            "gui reset & apply: apply reveals modified indicator/Reset immediately; reset refreshes live_values after reload",
             res.returncode == 0 and "GUI_RESET_OK" in res.stdout,
             (res.stderr or res.stdout).strip()[-400:],
         )

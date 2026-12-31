@@ -107,27 +107,42 @@ class CommonSettingsSection:
 
     def build(self, card):
         Gtk, dg = self.Gtk, self.dg
-        for key, label, desc, control in self.specs:
-            row = Gtk.Box(spacing=10)
-            texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        card.set_spacing(0)
+        for child in card.get_children():
+            if isinstance(child, Gtk.Label):
+                child.set_margin_bottom(4)
+        for index, (key, label, desc, control) in enumerate(self.specs):
+            if index > 0:
+                card.pack_start(dg.style(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+                                         "demiarch-setting-divider"), False, False, 0)
+            row = Gtk.Box(spacing=12)
+            texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            texts.set_valign(Gtk.Align.CENTER)
+            title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             name = Gtk.Label(label=label, xalign=0)
             dg.style(name, "name")
-            texts.pack_start(name, False, False, 0)
+            title_line.pack_start(name, False, False, 0)
+            src_lbl = dg.make_setting_source_label("Hyprland")
+            title_line.pack_start(src_lbl, False, False, 0)
+            texts.pack_start(title_line, False, False, 0)
+            row.source_label = src_lbl
+            row.setting_source = "Hyprland"
             sub = Gtk.Label(label=desc, xalign=0)
             sub.set_line_wrap(True)
             dg.style(sub, "demiarch-empty")
             texts.pack_start(sub, False, False, 0)
             row.pack_start(texts, True, True, 0)
 
-            reset = Gtk.Button(label="Default")
+            reset = Gtk.Button(label="Reset")
             reset.set_tooltip_text("Remove this override and use the default again")
             reset.connect("clicked", self.reset_one_clicked, key)
-            row.pack_end(reset, False, False, 0)
 
             widget = self._control(key, control)
-            row.pack_end(widget, False, False, 0)
+            indicator = dg.setup_setting_row(row, texts, name, sub, widget, reset)
+            dg.set_setting_row_modified(row, indicator, reset, False)
             card.pack_start(row, False, False, 0)
-            self.rows[key] = {"control": control, "widget": widget, "reset": reset}
+            self.rows[key] = {"control": control, "widget": widget, "reset": reset,
+                              "row": row, "modified": indicator}
         self.loading = False
 
     def _control(self, key, control):
@@ -181,6 +196,7 @@ class CommonSettingsSection:
 
     def refresh(self):
         self.loading = True
+        animate_key = getattr(self, "_animate_key", None)
         try:
             try:
                 states = self.store.read_settings(list(self.rows))
@@ -212,7 +228,9 @@ class CommonSettingsSection:
                         widget.get_child().set_text("")
                 else:
                     widget.set_text(_text(value))
-                info["reset"].set_sensitive(bool(state["modified"]))
+                self.dg.set_setting_row_modified(
+                    info["row"], info["modified"], info["reset"], bool(state["modified"]),
+                    animate=key == animate_key)
         finally:
             self.loading = False
 
@@ -225,7 +243,11 @@ class CommonSettingsSection:
             return False
         suffix = "Hyprland reloaded" if reloaded else "saved"
         self.on_status(f"{key} = {self.store.format_display_value(key, norm)} ({suffix})", False)
-        self.refresh()
+        self._animate_key = key
+        try:
+            self.refresh()
+        finally:
+            self._animate_key = None
         return True
 
     def reset_one_clicked(self, _button, key):
