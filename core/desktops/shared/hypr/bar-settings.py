@@ -50,7 +50,14 @@ APPEARANCE = (
     ("outer_border_ring", "Outer border ring", "Draw a dark ring around the bar borders.", "bool", None),
     ("animate_border_angle", "Animate borders", "Move the border gradient. Paused by Reduced Effects.", "bool", None),
 )
-SPECS = {spec[0]: spec for spec in (*LAYOUT, *TASKBAR, *APPEARANCE)}
+POPUPS = (
+    ("popup_dim_opacity", "Popup dim strength",
+     "Opacity of the dim behind popups, from 0 (transparent) to 1.", "float", (0, 1)),
+    ("popup_dim", "Dim behind popups",
+     "Dim the monitor showing a bar or tray popup. Applies the next time a popup opens.",
+     "bool", None),
+)
+SPECS = {spec[0]: spec for spec in (*LAYOUT, *TASKBAR, *APPEARANCE, *POPUPS)}
 
 
 def run_script(args):
@@ -135,20 +142,29 @@ class BarSettings:
         )
         self.win.add_header_button("Reset to defaults", self.on_reset)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        box.set_homogeneous(True)
+        embedded = host is not None
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL if embedded else Gtk.Orientation.HORIZONTAL,
+            spacing=12,
+        )
+        box.set_homogeneous(not embedded)
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.add(box)
         self.win.content.pack_start(self.scroll, True, True, 0)
-        self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.pack_start(self.left, True, True, 0)
-        box.pack_start(self.right, True, True, 0)
+        if embedded:
+            self.left = box
+            self.right = box
+        else:
+            self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.pack_start(self.left, True, True, 0)
+            box.pack_start(self.right, True, True, 0)
 
         self.cards = []
         self.section(self.left, "Layout and visibility", LAYOUT)
         self.section(self.left, "Taskbar", TASKBAR)
+        self.section(self.left, "Popups", POPUPS)
         self.section(self.right, "Borders and corners", APPEARANCE)
 
         actions = self.card(self.right, "Bar actions")
@@ -218,7 +234,7 @@ class BarSettings:
                     if floor is not None:
                         low = max(low, floor)
                 control = Gtk.SpinButton.new_with_range(
-                    low, limits[1], 1 if kind == "int" else 0.5
+                    low, limits[1], 1 if kind == "int" else (0.05 if key == "popup_dim_opacity" else 0.5)
                 )
                 control.set_numeric(True)
                 control.set_digits(0 if kind == "int" else 2)

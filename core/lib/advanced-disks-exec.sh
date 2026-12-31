@@ -16,8 +16,17 @@ AX_MOUNTS=()
 AX_SNAPSHOT=''
 AX_TMP=''
 AX_WROTE=0
-AX_ACTIVE=0
 declare -A AX_SELECTED=() AX_CONFIRMED=()
+AX_CLEANED=0
+AX_SKIP_CLEANUP=0
+AX_REUSE=0
+declare -A AX_HIDDEN_OWNER=()
+AX_STATE_NAME=.demiarch-advanced-created
+# Partitions this run created, one "partuuid disk role start size type" line each.
+AX_CREATED=()
+# Partitions left by an earlier Advanced run that this run reuses.
+AX_LEFT=()
+AX_LEFT_STATE=''
 
 ax_log() {
   printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$AX_LOG" 2>/dev/null || true
@@ -43,14 +52,13 @@ ax_fail() {
   printf '\nerror: %s\n' "$message" >&2
   if (( AX_WROTE )); then
     ax_unmount_own
-    AX_ACTIVE=0
-    printf 'The Advanced install stopped. Completed steps:\n' >&2
+      printf 'The Advanced install stopped. Completed steps:\n' >&2
     if (( ${#AX_DONE[@]} )); then
       for step in "${AX_DONE[@]}"; do printf '  - %s\n' "$step" >&2; done
     else
       printf '  - none\n' >&2
     fi
-    printf 'Only the mounts made by this run were unmounted. Nothing is retried automatically.\n' >&2
+    printf 'Nothing is retried automatically.\n' >&2
     printf 'Existing partitions were not deleted or moved. Review the disk before trying again.\n' >&2
     printf 'Details: %s\n' "$AX_LOG" >&2
   else
@@ -61,9 +69,17 @@ ax_fail() {
 
 ax_cleanup() {
   local rc=$?
-  if (( rc != 0 && AX_WROTE && AX_ACTIVE )); then
+  if (( rc != 0 )) && (( AX_WROTE || AX_REUSE )); then
     ax_unmount_own
-    ax_log "failed with exit status $rc"
+    if (( ! AX_SKIP_CLEANUP && ! AX_CLEANED )); then
+      AX_CLEANED=1
+      ax_log "failed with exit status $rc"
+      if (( AX_REUSE )); then
+        printf 'The reused partitions from the earlier Advanced run were kept; the next run offers them again.\n' >&2
+      else
+        ax_remove_created || true
+      fi
+    fi
   fi
   [[ -z $AX_TMP ]] || rm -rf -- "$AX_TMP"
   [[ -z ${AUI_PLAN_FILE:-} ]] || rm -f -- "$AUI_PLAN_FILE"
@@ -208,8 +224,16 @@ ax_read_line() {
   fi
 }
 
+# 1, true, yes, y and on, in any letter case, count as set. Empty and 0 do not.
+ax_truthy() {
+  case ${1,,} in
+    1|true|yes|y|on) return 0 ;;
+  esac
+  return 1
+}
+
 ax_refuse_bypass() {
-  if [[ -n ${AD_YES_SEEN:-} || ${DEMIARCH_YES:-} == yes || ${WIZ_CONFIRMED:-0} == 1 ]]; then
+  if [[ -n ${AD_YES_SEEN:-} ]] || ax_truthy "${DEMIARCH_YES:-}" || ax_truthy "${WIZ_CONFIRMED:-}"; then
     adv_die "Advanced mode never skips its typed confirmation (--yes, DEMIARCH_YES and WIZ_CONFIRMED do not apply)"
   fi
 }
@@ -357,11 +381,12 @@ ax_append_partitions() {
     [[ -n $script ]] || continue
     AX_WROTE=1
     printf '%s' "$script" | sfdisk --append --wipe never --wipe-partitions never "$disk" >> "$AX_LOG" 2>&1 \
-      || ax_fail "could not add the planned partitions to $disk"
+      || { ax_record_created; ax_fail "could not add the planned partitions to $disk"; }
     ax_done "added planned partitions to $disk"
   done
   udevadm settle >> "$AX_LOG" 2>&1 || true
   ax_settle_nodes
+  ax_record_created
 }
 
 # Wait briefly for the new partition device nodes.
@@ -436,6 +461,7 @@ ax_verify_old_partitions() {
     [[ $kind == part ]] || continue
     start=${rest#start=}; start=${start%% *}
     end=${rest#*end=}; end=${end%% *}
+    start=${rest#*start=}; start=${start%% *}
     disk=${AD_DEV["$dev.owner"]}
     num=${AD_DEV["$dev.partn"]}
     if [[ -z ${AD_TARGETS[*]} ]] || [[ " ${AD_TARGETS[*]} " != *" $disk "* ]]; then
@@ -743,6 +769,514 @@ ax_probe_partitions_only() {
   done
 }
 
+# ---------------------------------------------------------------------------
+# Cleanup of partitions created by a failed run, and leftovers of a crashed run.
+#
+# Created partitions are identified only by the PARTUUID recorded when they were
+# created, never by number or label. The record is kept in AX_CREATED and in a
+# small state file:
+#   - on the new EFI system partition, which survives a reboot or power loss, so
+#     the next Advanced run can find leftovers after a crash;
+#   - under /run, which covers a failure or crash before the new ESP is mounted
+#     in the same boot, but is lost on reboot.
+# The state file also lists the partitions that existed before the run, so a
+# later run can check that none of them changed before touching leftovers.
+
+ax_state_root() {
+  if ax_test_hook && [[ -n $AD_ROOT ]]; then printf '%s' "$AD_ROOT"; fi
+}
+
+ax_run_state() {
+  printf '%s/run/demiarch-advanced/created\n' "$(ax_state_root)"
+}
+
+# Mock tests cannot mount, so each ESP's files live in a directory named by its PARTUUID.
+ax_mock_esp_state() {
+  printf '%s/demiarch-advanced-esp/%s/%s\n' "$AD_ROOT" "${1^^}" "$AX_STATE_NAME"
+}
+
+ax_disk_identity() {
+  local dev=$1
+  printf '%s %s\n' "${AD_DEV["$dev.serial"]:-}" "${AD_DEV["$dev.ptuuid"]^^}"
+}
+
+# Write the state for AX_CREATED to stdout.
+ax_state_text() {
+  local line kind dev rest disk esp_uuid=''
+  for line in "${AX_CREATED[@]}"; do
+    [[ ${line#* } == *" /boot "* ]] || continue
+    esp_uuid=${line%% *}
+  done
+  printf 'demiarch-advanced-created 1\n'
+  printf 'time %s\n' "$(date -Iseconds)"
+  printf 'esp %s\n' "$esp_uuid"
+  for disk in "${AD_TARGETS[@]}"; do
+    printf 'disk %s %s\n' "$disk" "$(ax_disk_identity "$disk")"
+  done
+  for line in "${AX_CREATED[@]}"; do printf 'new %s\n' "$line"; done
+  local end
+  while read -r kind dev rest; do
+    [[ $kind == part ]] || continue
+    disk=${AD_DEV["$dev.owner"]:-}
+    end=${rest#*end=}; end=${end%% *}
+    start=${rest#*start=}; start=${start%% *}
+    printf 'old %s %s %s %s %s\n' "$disk" "${AD_DEV["$dev.partuuid"]^^}" \
+      "${start}" "${end}" "${AD_PART["$dev.type"]}"
+  done < "$AX_SNAPSHOT"
+}
+
+ax_write_run_state() {
+  local file dir
+  file=$(ax_run_state)
+  dir=${file%/*}
+  mkdir -p -- "$dir" 2>/dev/null || return 0
+  ax_state_text > "$file" 2>/dev/null || true
+}
+
+# Copy the state onto the new ESP once it is mounted at /mnt/boot.
+ax_write_esp_state() {
+  local line uuid='' target
+  for line in "${AX_CREATED[@]}"; do
+    [[ $line == *" /boot "* ]] && uuid=${line%% *}
+  done
+  [[ -n $uuid ]] || return 0
+  if ax_test_hook && [[ -n $AD_ROOT ]]; then
+    target=$(ax_mock_esp_state "$uuid")
+    mkdir -p -- "${target%/*}" || return 0
+  else
+    mountpoint -q /mnt/boot || return 0
+    target=/mnt/boot/$AX_STATE_NAME
+  fi
+  ax_state_text > "$target" 2>/dev/null || ax_log "could not write the state file to the new ESP"
+  ax_write_run_state
+}
+
+ax_forget_state() {
+  local line uuid='' file
+  (( ${#AX_CREATED[@]} || AX_REUSE )) || return 0
+  rm -f -- "$(ax_run_state)" 2>/dev/null || true
+  for line in "${AX_CREATED[@]}" "${AX_LEFT[@]}"; do
+    [[ $line == *" /boot "* ]] && uuid=${line%% *}
+  done
+  [[ -n $uuid ]] || return 0
+  if ax_test_hook && [[ -n $AD_ROOT ]]; then
+    rm -f -- "$(ax_mock_esp_state "$uuid")" 2>/dev/null || true
+  elif mountpoint -q /mnt/boot; then
+    rm -f -- "/mnt/boot/$AX_STATE_NAME" 2>/dev/null || true
+  fi
+}
+
+# Record the partitions that exist now on the target disks but were not in the review snapshot.
+ax_record_created() {
+  local disk num start size type uuid role m
+  AX_CREATED=()
+  for disk in "${AD_TARGETS[@]}"; do
+    ax_table_entries "$disk" || continue
+    while read -r num start size type uuid; do
+      [[ -n $uuid ]] || continue
+      grep -qi " partuuid=$uuid " "$AX_SNAPSHOT" && continue
+      role=unknown
+      for m in "${AD_MOUNTS[@]}"; do
+        if [[ -z ${AD_PLAN["$m.action"]:-} && ${AD_PLAN["$m.disk"]:-} == "$disk" \
+          && ${AD_PLAN["$m.start"]:-} == "$start" ]]; then
+          role=$m
+        fi
+      done
+      AX_CREATED+=("$uuid $disk $role $start $size $type")
+    done <<< "$AX_ENTRIES"
+  done
+  if (( ${#AX_CREATED[@]} )); then
+    ax_write_run_state
+    ax_done "recorded the PARTUUIDs of the new partitions"
+  fi
+}
+
+# Find the partition with PARTUUID $1. Sets AX_FOUND_* or returns 1.
+ax_find_partuuid() {
+  local want=${1^^} disk num start size type uuid
+  AX_FOUND_DISK='' AX_FOUND_NUM='' AX_FOUND_PART=''
+  local -a search=("${AD_DISKS[@]}")
+  # AD_DISKS can be empty after later probes; the recorded disks are always known.
+  local item
+  for item in "${AX_CREATED[@]}" "${AX_LEFT[@]}"; do
+    read -r _ disk _ <<< "$item"
+    [[ " ${search[*]} " == *" $disk "* ]] || search+=("$disk")
+  done
+  for disk in "${AD_TARGETS[@]}"; do
+    [[ " ${search[*]} " == *" $disk "* ]] || search+=("$disk")
+  done
+  for disk in "${search[@]}"; do
+    [[ -n $disk ]] || continue
+    ax_table_entries "$disk" || continue
+    while read -r num start size type uuid; do
+      [[ ${uuid^^} == "$want" ]] || continue
+      AX_FOUND_DISK=$disk
+      AX_FOUND_NUM=$num
+      AX_FOUND_PART=$(adv_partname "$disk" "$num")
+      AX_FOUND_START=$start AX_FOUND_SIZE=$size AX_FOUND_TYPE=$type
+      return 0
+    done <<< "$AX_ENTRIES"
+  done
+  return 1
+}
+
+# Check the partitions that existed before, given "old disk partuuid start end type" lines.
+# Prints the problem and returns 1 when one changed or an unknown partition appeared.
+ax_check_old() {
+  local list=$1 disk puuid start end type num n s z t u line
+  local -a disks=()
+  while read -r disk puuid start end type extra; do
+    if [[ $disk == old ]]; then
+      disk=$puuid; puuid=$start; start=$end; end=$type; type=$extra
+    fi
+    [[ -n $disk ]] || continue
+    [[ " ${disks[*]} " == *" $disk "* ]] || disks+=("$disk")
+    ax_table_entries "$disk" || { printf 'cannot read the partition table of %s\n' "$disk"; return 1; }
+    line=''
+    while read -r n s z t u; do
+      [[ ${u^^} == "${puuid^^}" ]] && line="$n $s $z $t $u"
+    done <<< "$AX_ENTRIES"
+    if [[ -z $line ]]; then
+      printf 'existing partition with PARTUUID %s changed: it is missing from %s\n' "$puuid" "$disk"
+      return 1
+    fi
+    read -r n s z t u <<< "$line"
+    if [[ $s != "$start" || $((s + z)) != "$end" || ${t^^} != "${type^^}" ]]; then
+      printf 'existing partition with PARTUUID %s on %s changed\n' "$puuid" "$disk"
+      return 1
+    fi
+  done <<< "$list"
+  return 0
+}
+
+# Every partition on the disks in $2 must be listed in $1 (old) or $3 (created PARTUUIDs).
+ax_check_no_unknown() {
+  local old=$1 disk n s z t u
+  shift
+  local created=" $* "
+  for disk in "${AX_CHECK_DISKS[@]}"; do
+    ax_table_entries "$disk" || { printf 'cannot read the partition table of %s\n' "$disk"; return 1; }
+    while read -r n s z t u; do
+      [[ -n $u ]] || continue
+      [[ $created == *" ${u^^} "* ]] && continue
+      grep -qi "^\(old \)\?$disk ${u^^} " <<< "$old" && continue
+      printf 'unexpected partition with PARTUUID %s on %s\n' "$u" "$disk"
+      return 1
+    done <<< "$AX_ENTRIES"
+  done
+  return 0
+}
+
+# Remove the partitions this run created, after unmounting this run's mounts.
+# Returns nonzero when it stopped without removing everything.
+ax_remove_created() {
+  local line uuid disk role start size type problem
+  local -a removed=() ids=()
+  if (( ${#AX_CREATED[@]} == 0 )); then
+    ax_record_created
+  fi
+  (( ${#AX_CREATED[@]} )) || return 0
+  ax_unmount_own
+  # Refresh the disk list so the tables can be read.
+  ax_probe_partitions_quiet || true
+  local old=''
+  if [[ -n $AX_LEFT_OLD && -n $AX_LEFT_STATE ]]; then
+    # Removing leftovers of an earlier run: use the partitions it recorded as existing.
+    old=$(grep '^old ' -- "$AX_LEFT_STATE" || true)
+  else
+    old=$(ax_state_text | grep '^old ' || true)
+  fi
+  AX_CHECK_DISKS=()
+  for line in "${AX_CREATED[@]}"; do
+    disk=$(awk '{print $2}' <<< "$line")
+    [[ " ${AX_CHECK_DISKS[*]} " == *" $disk "* ]] || AX_CHECK_DISKS+=("$disk")
+    ids+=("$(awk '{print toupper($1)}' <<< "$line")")
+  done
+  if ! problem=$(ax_check_old "$old") || ! problem=$(ax_check_no_unknown "$old" "${ids[@]}"); then
+    printf '\nerror: cleanup stopped: %s\n' "$problem" >&2
+    printf 'No partition was removed. The partitions created by this run are still listed in %s.\n' "$(ax_run_state)" >&2
+    ax_log "cleanup stopped: $problem"
+    return 1
+  fi
+  for line in "${AX_CREATED[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    if ! ax_find_partuuid "$uuid"; then
+      printf 'The partition with PARTUUID %s (%s) is already gone.\n' "$uuid" "$role" >&2
+      continue
+    fi
+    if [[ $AX_FOUND_DISK != "$disk" || $AX_FOUND_START != "$start" || $AX_FOUND_SIZE != "$size" \
+      || ${AX_FOUND_TYPE^^} != "${type^^}" ]]; then
+      printf '\nerror: cleanup stopped: the partition with PARTUUID %s is no longer where this run created it\n' "$uuid" >&2
+      printf 'Nothing further was removed.\n' >&2
+      return 1
+    fi
+    if ! sfdisk --delete "$disk" "$AX_FOUND_NUM" >> "$AX_LOG" 2>&1; then
+      printf '\nerror: cleanup stopped: could not remove the partition with PARTUUID %s\n' "$uuid" >&2
+      printf 'Nothing further was removed.\n' >&2
+      return 1
+    fi
+    removed+=("$uuid ($role)")
+    udevadm settle >> "$AX_LOG" 2>&1 || true
+  done
+  if ! problem=$(ax_check_old "$old"); then
+    printf '\nerror: cleanup stopped after removal: %s\n' "$problem" >&2
+    return 1
+  fi
+  if (( ${#removed[@]} )); then
+    printf 'Removed the partitions created by this failed run:\n' >&2
+    for line in "${removed[@]}"; do printf '  PARTUUID %s\n' "$line" >&2; done
+  else
+    printf 'None of the partitions created by this failed run is still present.\n' >&2
+  fi
+  printf 'Every partition that existed before this run is unchanged.\n' >&2
+  ax_log "removed created partitions: ${removed[*]}"
+  rm -f -- "$(ax_run_state)" 2>/dev/null || true
+  for line in "${AX_CREATED[@]}"; do
+    [[ $line == *" /boot "* ]] || continue
+    ax_drop_esp_state "${line%% *}"
+  done
+  AX_CREATED=()
+  return 0
+}
+
+# Drop the state file of the new ESP with PARTUUID $1 after its partitions were removed.
+ax_drop_esp_state() {
+  local uuid=$1 dir
+  if ax_test_hook && [[ -n $AD_ROOT ]]; then
+    rm -f -- "$(ax_mock_esp_state "$uuid")" 2>/dev/null || true
+    return 0
+  fi
+  ax_find_partuuid "$uuid" || return 0
+  dir=$(mktemp -d) || return 0
+  if mount -- "$AX_FOUND_PART" "$dir" 2>/dev/null; then
+    rm -f -- "$dir/$AX_STATE_NAME" 2>/dev/null || true
+    umount -- "$dir" 2>/dev/null || true
+  fi
+  rmdir -- "$dir" 2>/dev/null || true
+}
+
+# Re-read the block device list without failing the caller.
+ax_probe_partitions_quiet() {
+  local i
+  # Shared with the planner.
+  # shellcheck disable=SC2034
+  local d
+  for d in "${AD_DISKS[@]}"; do unset "AD_DISK[$d.seen]"; done
+  AD_DISKS=() AD_DEVICES=() AD_DEV=()
+  adv_run lsblk -J -b -o NAME,PATH,KNAME,TYPE,SIZE,LOG-SEC,MAJ:MIN,MODEL,SERIAL,TRAN,RO,RM,PTTYPE,PTUUID,PARTTYPE,PARTUUID,PARTN,PARTLABEL,START,FSTYPE,UUID,LABEL,MOUNTPOINTS
+  (( AD_RC == 0 )) || return 1
+  adv_load_json "$AD_OUT" "lsblk output"
+  i=0
+  while [[ -n ${AD_JT[".blockdevices[$i]"]:-} ]]; do
+    adv_walk_lsblk ".blockdevices[$i]" '' ''
+    i=$((i + 1))
+  done
+}
+
+# Read a state file into AX_STATE_* arrays. Returns 1 if it is not a state file.
+ax_parse_state() {
+  local file=$1 key rest
+  AX_STATE_DISKS=() AX_STATE_NEW=() AX_STATE_OLD=()
+  [[ -r $file ]] || return 1
+  [[ $(head -n 1 -- "$file") == 'demiarch-advanced-created 1' ]] || return 1
+  while read -r key rest; do
+    case $key in
+      disk) AX_STATE_DISKS+=("$rest") ;;
+      new) AX_STATE_NEW+=("$rest") ;;
+      old) AX_STATE_OLD+=("$rest") ;;
+    esac
+  done < "$file"
+  (( ${#AX_STATE_NEW[@]} ))
+}
+
+# The recorded disk identity must match the disk that holds the recorded partitions now.
+ax_state_disk_matches() {
+  local line disk serial ptuuid uuid found
+  for line in "${AX_STATE_DISKS[@]}"; do
+    read -r disk serial ptuuid <<< "$line"
+    found=0
+    for uuid in "${AX_STATE_NEW[@]}"; do
+      [[ $(awk '{print $2}' <<< "$uuid") == "$disk" ]] || continue
+      ax_find_partuuid "${uuid%% *}" || continue
+      found=1
+      if [[ "$(ax_disk_identity "$AX_FOUND_DISK")" != "$serial $ptuuid" ]]; then
+        return 1
+      fi
+    done
+    (( found )) || return 2
+  done
+  return 0
+}
+
+# Look for a state file from an earlier run: under /run, then on EFI system partitions.
+ax_find_leftovers() {
+  local file dev dir
+  AX_LEFT=() AX_LEFT_STATE='' AX_LEFT_OLD=''
+  file=$(ax_run_state)
+  local -a candidates=()
+  [[ -r $file ]] && candidates+=("$file")
+  if ax_test_hook && [[ -n $AD_ROOT ]]; then
+    if [[ -d $AD_ROOT/demiarch-advanced-esp ]]; then
+      while IFS= read -r file; do
+        [[ -r $file ]] && candidates+=("$file")
+      done < <(find "$AD_ROOT/demiarch-advanced-esp" -mindepth 2 -maxdepth 2 -name "$AX_STATE_NAME" 2>/dev/null | sort)
+    fi
+  else
+    dir=$(mktemp -d) || return 0
+    for dev in "${AD_DEVICES[@]}"; do
+      [[ ${AD_DEV["$dev.type"]:-} == part ]] || continue
+      [[ ${AD_DEV["$dev.parttype"]^^} == C12A7328-F81F-11D2-BA4B-00A0C93EC93B ]] || continue
+      [[ -z ${AD_DEV["$dev.busy"]:-} ]] || continue
+      mount -o ro -- "$dev" "$dir" 2>/dev/null || continue
+      if [[ -r $dir/$AX_STATE_NAME ]]; then
+        cp -- "$dir/$AX_STATE_NAME" "$AX_TMP_LEFT/${dev##*/}" 2>/dev/null && candidates+=("$AX_TMP_LEFT/${dev##*/}")
+      fi
+      umount -- "$dir" 2>/dev/null || true
+    done
+    rmdir -- "$dir" 2>/dev/null || true
+  fi
+  for file in "${candidates[@]}"; do
+    ax_parse_state "$file" || continue
+    local rc=0
+    ax_state_disk_matches || rc=$?
+    if (( rc == 1 )); then
+      printf 'warning: ignoring %s: it was written for a different disk.\n' "$AX_STATE_NAME" >&2
+      continue
+    fi
+    (( rc == 2 )) && continue
+    AX_LEFT=("${AX_STATE_NEW[@]}")
+    AX_LEFT_OLD=$(printf '%s\n' "${AX_STATE_OLD[@]}")
+    AX_LEFT_STATE=$file
+    return 0
+  done
+  return 0
+}
+
+# Offer to reuse or remove leftovers. Called after the target tables are read, before planning.
+ax_handle_leftovers() {
+  local line uuid disk role start size type problem answer
+  AX_TMP_LEFT=$(mktemp -d) || adv_die "cannot create a temporary directory"
+  ax_find_leftovers
+  rm -rf -- "$AX_TMP_LEFT"
+  (( ${#AX_LEFT[@]} )) || return 0
+
+  # Every leftover must still be exactly where it was recorded.
+  for line in "${AX_LEFT[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    if ! ax_find_partuuid "$uuid" || [[ $AX_FOUND_START != "$start" || $AX_FOUND_SIZE != "$size" \
+      || ${AX_FOUND_TYPE^^} != "${type^^}" ]]; then
+      printf 'warning: ignoring the record of an earlier Advanced run: the partition with PARTUUID %s is missing or changed.\n' "$uuid" >&2
+      AX_LEFT=()
+      return 0
+    fi
+  done
+  if ! problem=$(ax_check_old "$AX_LEFT_OLD"); then
+    adv_die "an earlier Advanced run left partitions, but $problem; nothing was removed"
+  fi
+
+  printf '\nAn earlier Advanced install did not finish and left these partitions:\n'
+  for line in "${AX_LEFT[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    ax_find_partuuid "$uuid"
+    printf '  %s  PARTUUID %s  (%s)\n' "$AX_FOUND_PART" "$uuid" "$role"
+  done
+  ax_read_line "Type  reuse  to install onto them, or  remove  to delete only these partitions: "
+  answer=$AX_ANSWER
+  case $answer in
+    reuse)
+      AX_REUSE=1
+      ax_hide_leftovers ;;
+    remove)
+      ax_read_line "Type  remove leftovers  to confirm deleting only the partitions listed above: "
+      [[ $AX_ANSWER == 'remove leftovers' ]] || adv_die "removal was not confirmed, so nothing was done"
+      AX_CREATED=("${AX_LEFT[@]}")
+      AX_CLEANED=1
+      ax_remove_created || adv_die "the leftover partitions could not be removed"
+      AX_CLEANED=0
+      AX_LEFT=()
+      ax_reload_targets ;;
+    *) adv_die "neither reuse nor remove was chosen, so nothing was done" ;;
+  esac
+}
+
+# Hide leftover partitions from the planner so it can plan into their space again.
+ax_hide_leftovers() {
+  local line uuid disk role start size type p kept
+  AX_HIDDEN=()
+  for line in "${AX_LEFT[@]}"; do
+    read -r uuid disk role start size type <<< "$line"
+    ax_find_partuuid "$uuid" || adv_die "leftover partition $uuid disappeared"
+    p=$AX_FOUND_PART
+    AX_HIDDEN+=("$p $disk ${AX_FOUND_NUM} $uuid $role")
+    kept=''
+    for q in ${AD_DISK["$disk.parts"]:-}; do
+      [[ $q == "$p" ]] || kept+="$q "
+    done
+    AD_DISK["$disk.parts"]=$kept
+    unset "AD_TGT[$disk.entry.$AX_FOUND_NUM]"
+    AX_HIDDEN_OWNER["$p"]=${AD_DEV["$p.owner"]:-}
+    AD_DEV["$p.owner"]=''
+  done
+}
+
+ax_unhide_leftovers() {
+  local item p disk num uuid role
+  for item in "${AX_HIDDEN[@]:-}"; do
+    [[ -n $item ]] || continue
+    read -r p disk num uuid role <<< "$item"
+    AD_DISK["$disk.parts"]+="$p "
+    AD_TGT["$disk.entry.$num"]=1
+    [[ -z ${AX_HIDDEN_OWNER["$p"]:-} ]] || AD_DEV["$p.owner"]=${AX_HIDDEN_OWNER["$p"]}
+  done
+}
+
+# After planning with leftovers hidden, the plan must land exactly on them.
+ax_bind_reuse() {
+  local m line uuid disk role start size type item p num huuid hrole matched
+  (( AX_REUSE )) || return 0
+  ax_unhide_leftovers
+  for m in "${AD_MOUNTS[@]}"; do
+    [[ -n ${AD_PLAN["$m.part"]:-} ]] || continue
+    [[ -z ${AD_PLAN["$m.action"]:-} ]] || continue
+    matched=0
+    for item in "${AX_HIDDEN[@]}"; do
+      read -r p _ num huuid hrole <<< "$item"
+      [[ $hrole == "$m" ]] || continue
+      for line in "${AX_LEFT[@]}"; do
+        read -r uuid disk role start size type <<< "$line"
+        [[ $uuid == "$huuid" ]] || continue
+        if [[ ${AD_PLAN["$m.disk"]} == "$disk" && ${AD_PLAN["$m.start"]} == "$start" \
+          && $((AD_PLAN["$m.end"] - AD_PLAN["$m.start"])) == "$size" ]]; then
+          AD_PLAN["$m.part"]=$p
+          AD_PLAN["$m.number"]=$num
+          matched=1
+        fi
+      done
+    done
+    (( matched )) || adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+  done
+  for item in "${AX_HIDDEN[@]}"; do
+    read -r p _ _ _ hrole <<< "$item"
+    [[ ${AD_PLAN["$hrole.part"]:-} == "$p" ]] \
+      || adv_die "this plan does not match the partitions left by the earlier Advanced run; run again and choose remove"
+  done
+}
+
+ax_reload_targets() {
+  local dev
+  ax_probe_partitions_quiet || adv_die "cannot list block devices"
+  adv_scan_signatures
+  local key
+  for dev in "${AD_TARGETS[@]}"; do
+    # Forget entries of the removed partitions before reading the table again.
+    for key in "${!AD_TGT[@]}"; do
+      [[ $key == "$dev.entry."* ]] && unset "AD_TGT[$key]"
+    done
+    AD_DISK["$dev.parts"]=''
+    adv_read_table "$dev"
+  done
+}
+
 # Entry after the plan is allocated and the review printed. Runs inside the planner subshell.
 adv_execute() {
   local repo=$1 m
@@ -751,7 +1285,6 @@ adv_execute() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  AX_ACTIVE=1
 
   for m in "${AD_TARGETS[@]}"; do
     [[ ${AD_DISK["$m.blank"]:-0} != 1 ]] \
@@ -807,20 +1340,34 @@ adv_execute() {
   local saved_plan=$AX_TMP/planned
   ax_planned > "$saved_plan"
   ax_require_same_snapshot
+  (( AX_REUSE )) && ax_hide_leftovers
   for m in "${AD_TARGETS[@]}"; do
     adv_allocate "$m"
   done
+  ax_bind_reuse
   ax_planned > "$AX_TMP/replanned"
   cmp -s "$saved_plan" "$AX_TMP/replanned" || adv_die "the planned layout no longer matches the disks; review them again"
   ax_check_all_selected
 
   : > "$AX_LOG" 2>/dev/null || true
   ax_log "Advanced install confirmed for ${AD_TARGETS[*]}"
-  ax_append_partitions
+  if (( AX_REUSE )); then
+    AX_CREATED=("${AX_LEFT[@]}")
+    ax_done "reusing the partitions left by the earlier Advanced run"
+  else
+    ax_append_partitions
+  fi
   ax_probe_partitions_only
   ax_verify_new_partitions
   ax_format
   ax_mount
+  ax_write_esp_state
+  if ax_test_hook && [[ ${DEMIARCH_ADVANCED_CRASH:-} == 1 ]]; then
+    # Test hook: simulate a crash or power loss, where no cleanup can run.
+    AX_SKIP_CLEANUP=1
+    ax_log "simulated crash (test hook)"
+    exit 137
+  fi
 
   if ax_test_hook && [[ ${DEMIARCH_ADVANCED_STOP_AFTER:-} == mount ]]; then
     ax_log "stopped after mounting (test hook)"
@@ -830,5 +1377,5 @@ adv_execute() {
 
   ax_prepare_system_install "$repo"
   install_system_after_mount
-  AX_ACTIVE=0
+  ax_forget_state
 }

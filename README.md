@@ -152,6 +152,20 @@ and Update. These settings are only in the Settings Hub; the app launcher
 (`Super+Space`) lists your other programs. Menus opened from a bar button sit flush in
 their screen corner, with the selected row filled in your wallpaper accent.
 
+While a bar or tray popup is open, its monitor is dimmed with a shade derived from the
+wallpaper colors. The default is on, at an opacity of `0.20`. Change **Dim behind popups**
+and **Popup dim strength** in Settings → Bar, or use the command line:
+
+```sh
+~/.config/hypr/bar.sh get popup_dim
+~/.config/hypr/bar.sh set popup_dim off             # on or off
+~/.config/hypr/bar.sh get popup_dim_opacity
+~/.config/hypr/bar.sh set popup_dim_opacity 0.25    # 0 to 1
+```
+
+These values are stored in `~/.config/demiarch/bar.json` and apply to the next popup.
+Clicking outside still dismisses the popup when dimming is off.
+
 The app launcher and the Settings Hub have a sort button to the right of their search
 field. It lists items alphabetically (the default), by most used, or by most recent.
 Each panel remembers its own choice. Typing in the app launcher still puts the best

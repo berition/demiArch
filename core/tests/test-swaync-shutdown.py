@@ -315,6 +315,11 @@ if [ "$1" = "-u" ] && [ "$2" = "desktop" ]; then echo 4242; else exec /usr/bin/i
             'desktop_profile_links() { sed -n \'s/^links="//p\' "$DEMIARCH_ROOT/desktops/$1/profile.conf" | tr -d \'"\'; }',
             'managed_link() { mkdir -p "$(dirname "$2")"; ln -sfn "$1" "$2"; }',
             reload_fn,
+            self.extract("ensure_user_dir"),
+            self.extract("user_home_root_for"),
+            self.extract("user_home_guard"),
+            self.extract("user_home_as_account"),
+            self.extract("desktop_swaync_offset_seed"),
             self.extract("desktop_link_profile"),
             "desktop_link_profile floating",
         ])

@@ -417,7 +417,10 @@ def gui_child():
             value = "always"
             control.set_active_id(value)
         else:
-            value = initial[key] + 1 if initial[key] + 1 <= spec[4][1] else initial[key] - 1
+            step = 0.05 if key == "popup_dim_opacity" else 1
+            value = initial[key] + step if initial[key] + step <= spec[4][1] else initial[key] - step
+            if key == "popup_dim_opacity":
+                value = round(value, 2)
             if kind == "int":
                 value = int(value)
             control.set_value(value)
