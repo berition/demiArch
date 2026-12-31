@@ -30,6 +30,33 @@ also resets the other keyboard, mouse, and touchpad settings in that window.
 ~/.config/hypr/keyboard.sh numlock default       # remove the saved choice
 ```
 
+## Login screen preview
+
+You can save a picture of your current login screen to see how its colors and animations
+look. This command only creates an image; it does not change your login screen settings and
+does not need `sudo`.
+
+```bash
+~/.config/hypr/ly-settings.sh preview --png login-screen.png
+~/.config/hypr/ly-settings.sh preview --png login-screen.png --frame 20 --size 1000x660
+~/.config/hypr/ly-settings.sh preview --png login-screen.png --config ./config.ini --highlight border
+```
+
+All of these options are optional apart from `--png`:
+
+- `--png OUT` sets where to save the image.
+- `--frame N` advances the animation by N frames first. The default is 0.
+- `--config PATH` uses another ly config file instead of your current one.
+- `--size WxH` sets the image size in pixels. Without it, the image is 1920x1072.
+- `--cells COLSxROWS` sets the console size the picture is laid out for. The default is
+  240x67, a 1920x1080 screen with the 8x16 console font. The picture is then scaled to
+  the image size, so its proportions match a real login screen.
+- `--highlight REGION` marks one part of the screen: `box`, `border`, `hints`,
+  `background`, `animation` or `clock`. It draws a dashed outline without changing the colors inside that part.
+
+The picture uses a fixed time so that the same settings always produce the same image.
+For `dur_file`, the preview shows a still frame with a note.
+
 ## Configuration and updates
 
 `~/.config/hypr/input.lua` sets `input.numlock_by_default = true`. A saved choice is stored

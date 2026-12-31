@@ -11,6 +11,8 @@
 #   ly-settings.sh reset               back to the demiArch defaults
 #   ly-settings.sh keys                the settings that can be changed
 #   ly-settings.sh --dump              the current settings as JSON
+#   ly-settings.sh preview --png OUT   save the login screen as a PNG image
+#       [--frame N] [--config PATH] [--size WxH] [--cells COLSxROWS] [--highlight REGION]
 #
 #   --config PATH                      the ly config (default: $LY_CONFIG, else /etc/ly/config.ini)
 #

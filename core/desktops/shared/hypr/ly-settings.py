@@ -15,6 +15,14 @@ the window and the command line behave the same.
   ly-settings.py presets              the preset names
   ly-settings.py reset                back to the demiArch defaults
   ly-settings.py keys                 the settings that can be changed
+  ly-settings.py preview --png OUT    save the login screen as a PNG image
+
+Preview options:
+  --frame N         advance the animation N frames first (default: 0)
+  --config PATH     render this ly config instead of the current one
+  --size WxH        image size in pixels (default: 1920x1072)
+  --cells COLSxROWS console grid (default: 240x67)
+  --highlight REGION   highlight box, border, hints, background, animation or clock
 
 Options: --config PATH   the ly config to use (default: $LY_CONFIG, else /etc/ly/config.ini)
 
@@ -344,6 +352,8 @@ def cli(argv, path):
                 detail = "text, or null"
             print(f"{k}\t{detail}")
         return 0
+    if cmd == "preview":
+        return preview_cli(args, path)
     if cmd == "presets":
         print("\n".join(PRESET_ORDER))
         return 0
@@ -376,6 +386,104 @@ def cli(argv, path):
         print("reset = demiArch defaults")
         return 0
     raise SettingsError(f"unknown command: {cmd}")
+
+
+PREVIEW_USAGE = ("usage: preview --png OUT [--frame N] [--config PATH] [--size WxH] "
+                 "[--cells COLSxROWS] [--highlight REGION]")
+
+
+def preview_cli(args, path):
+    opts = {}
+    allowed = ("--png", "--frame", "--config", "--size", "--cells", "--highlight")
+    if args in (["-h"], ["--help"]):
+        print(PREVIEW_USAGE)
+        return 0
+    i = 0
+    while i < len(args):
+        name, eq, value = args[i].partition("=")
+        if name not in allowed:
+            raise SettingsError(f"unknown preview option: {args[i]}\n{PREVIEW_USAGE}")
+        if not eq:
+            if i + 1 >= len(args):
+                raise SettingsError(f"{name} needs a value\n{PREVIEW_USAGE}")
+            value = args[i + 1]
+            i += 1
+        opts[name] = value
+        i += 1
+    out = opts.get("--png")
+    if not out:
+        raise SettingsError(PREVIEW_USAGE)
+    frame_text = opts.get("--frame", "0")
+    if not re.fullmatch(r"[0-9]{1,5}", frame_text) or int(frame_text) > 10000:
+        raise SettingsError("--frame must be a whole number from 0 to 10000")
+    frame = int(frame_text)
+    path = config_path(opts.get("--config") or path)
+    settings = current_settings(path)
+    for k, v in settings.items():
+        # Keep the original clock text, including escaped # characters.
+        checked = validate(k, v)
+        if k != "clock":
+            settings[k] = checked
+
+    try:
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import ly_preview
+    except ImportError as err:
+        raise SettingsError(f"the preview needs {err.name or err}; install python-cairo "
+                            "and ly_preview.py beside ly-settings.py") from err
+
+    # Title and other ly options that this settings window does not edit.
+    extra = dict(ly_preview.DEFAULTS)
+    if os.path.isfile(DEFAULTS_FILE):
+        extra.update(parse_values(read_lines(DEFAULTS_FILE)))
+    extra.update(parse_values(read_lines(path)))
+    merged = {k: v for k, v in extra.items() if k in ly_preview.DEFAULTS}
+    merged.update(settings)
+
+    highlight = opts.get("--highlight")
+    if highlight is not None and highlight not in ly_preview.REGIONS:
+        raise SettingsError("--highlight must be one of: " + ", ".join(ly_preview.REGIONS))
+    size = (None, None)
+    if "--size" in opts:
+        m = re.fullmatch(r"([0-9]{1,5})[xX]([0-9]{1,5})", opts["--size"])
+        if not m or not all(1 <= int(n) <= 8192 for n in m.groups()):
+            raise SettingsError("--size must be WxH in pixels, each from 1 to 8192, e.g. 1000x600")
+        size = tuple(int(n) for n in m.groups())
+
+    cells = (ly_preview.DEFAULT_COLS, ly_preview.DEFAULT_ROWS)
+    if "--cells" in opts:
+        m = re.fullmatch(r"([0-9]{1,4})[xX]([0-9]{1,4})", opts["--cells"])
+        if not m or int(m.group(1)) < ly_preview.MIN_COLS or int(m.group(2)) < ly_preview.MIN_ROWS \
+                or int(m.group(1)) > 1000 or int(m.group(2)) > 1000:
+            raise SettingsError(f"--cells must be COLSxROWS, at least {ly_preview.MIN_COLS}x"
+                                f"{ly_preview.MIN_ROWS} and at most 1000x1000, e.g. 240x67")
+        cells = tuple(int(n) for n in m.groups())
+
+    if os.path.realpath(out) in (os.path.realpath(path), os.path.realpath(overrides_path(path))):
+        raise SettingsError("the PNG output must not overwrite the ly config")
+
+    tmp = None
+    try:
+        preview = ly_preview.LyPreview(merged, cols=cells[0], rows=cells[1])
+        for _ in range(frame):
+            preview.step()
+        directory = os.path.dirname(os.path.abspath(out))
+        fd, tmp = tempfile.mkstemp(prefix=".ly-preview-", suffix=".png", dir=directory)
+        os.close(fd)
+        width, height = preview.save_png(tmp, size[0], size[1], highlight)
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, out)
+        tmp = None
+    except (ValueError, OSError, IndexError, OverflowError, ZeroDivisionError) as err:
+        raise SettingsError(f"could not write the preview: {err}") from err
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+    print(f"wrote {out} ({width}x{height}, frame {frame})")
+    return 0
 
 
 def matching_preset(settings):
@@ -605,8 +713,10 @@ class LoginScreenSettings:
         self.auth_respond = None
         self.auth_attempts = 0
         self.auth_cancelled = False
+        self.pending_sudo = None
+        self._pending_password = None
         # host: an EmbeddedSettingsPage of the combined Settings window (#661).
-        self.win = host if host is not None else dg.SettingsWindow("Login Screen", 640, 700,
+        self.win = host if host is not None else dg.SettingsWindow("Login Screen", 760, 760,
                                      subtitle="The ly login screen: background, colors and layout")
         self.win.add_header_button("Reset to demiArch defaults", self.on_reset)
         self.win.connect("destroy", self.on_destroy)
@@ -641,6 +751,54 @@ class LoginScreenSettings:
         self.win.content.pack_start(scroll, True, True, 0)
         self.auth.set_no_show_all(True)
 
+        # Live preview of the login screen (#688), above the settings list.
+        self.preview = None
+        self.preview_note = None
+        self.preview_rows = []
+        self.preview_valid = {}
+        self._resize_idle = None
+        self._pending_preview_height = None
+        self._hierarchy_handler = None
+        preview_err = None
+        try:
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)
+            import ly_preview
+            self.preview = ly_preview.LyPreviewWidget(self.preview_settings())
+        except (ImportError, ValueError) as err:
+            self.preview = None
+            preview_err = err
+        if self.preview is not None:
+            frame = Gtk.Frame()
+            frame.set_shadow_type(Gtk.ShadowType.NONE)
+            self.preview.set_size_request(320, 300)
+            frame.add(self.preview)
+            frame.connect("size-allocate", self.resize_preview)
+            self.win.content.pack_start(frame, False, False, 0)
+            self.win.content.reorder_child(frame, 0)
+            self.preview_scroll = scroll
+            self.preview_pointer_window = None
+            self.preview_pointer_handlers = []
+            self._hierarchy_handler = self.win.connect("hierarchy-changed", self.attach_preview_pointer)
+            self.attach_preview_pointer()
+        elif preview_err is not None:
+            missing_cairo = (
+                isinstance(preview_err, ImportError)
+                and (getattr(preview_err, "name", None) == "cairo"
+                     or "cairo" in str(preview_err).lower())
+            )
+            note_text = (
+                "Live preview unavailable: install python-cairo to see the login screen preview."
+                if missing_cairo
+                else f"Live preview unavailable ({preview_err})."
+            )
+            note = Gtk.Label(label=note_text, xalign=0)
+            note.set_line_wrap(True)
+            dg.style(note, "demiarch-empty")
+            self.preview_note = note
+            self.win.content.pack_start(note, False, False, 0)
+            self.win.content.reorder_child(note, 0)
+
         # Presets
         card = self.card(box)
         card.pack_start(Gtk.Label(label="Background preset", xalign=0), False, False, 0)
@@ -673,6 +831,7 @@ class LoginScreenSettings:
         self.preset_label = Gtk.Label(label="", xalign=0)
         dg.style(self.preset_label, "demiarch-empty")
         card.pack_start(self.preset_label, False, False, 0)
+        self.watch_row(card, "animation")
 
         # Animation
         card = self.card(box)
@@ -700,7 +859,9 @@ class LoginScreenSettings:
             row.pack_start(entry, False, False, 0)
             row.pack_start(button, False, False, 0)
             card.pack_start(row, False, False, 0)
+            self.watch_row(row, key)
             self.colors[key] = (entry, button)
+            entry.connect("changed", self.on_preview_entry, key)
 
         # Layout: choices first, then the switches together in one card.
         card = self.card(box)
@@ -711,8 +872,10 @@ class LoginScreenSettings:
         row.pack_start(Gtk.Label(label="Clock format (strftime, null hides it)", xalign=0), True, True, 0)
         self.clock = Gtk.Entry()
         self.clock.connect("activate", self.on_clock)
+        self.clock.connect("changed", self.on_preview_entry, "clock")
         row.pack_start(self.clock, False, False, 0)
         card.pack_start(row, False, False, 0)
+        self.watch_row(row, "clock")
 
         card = self.card(box)
         self.switches = {}
@@ -743,6 +906,7 @@ class LoginScreenSettings:
         combo.connect("changed", self.on_combo, key)
         row.pack_start(combo, False, False, 0)
         card.pack_start(row, False, False, 0)
+        self.watch_row(row, key)
         return combo
 
     def spin_row(self, card, title, lo, hi, key):
@@ -754,6 +918,7 @@ class LoginScreenSettings:
         spin.connect("value-changed", self.on_spin, key)
         row.pack_start(spin, False, False, 0)
         card.pack_start(row, False, False, 0)
+        self.watch_row(row, key)
         return spin
 
     def switch_row(self, card, title, subtitle, key):
@@ -771,7 +936,226 @@ class LoginScreenSettings:
         switch.connect("state-set", self.on_switch, key)
         row.pack_end(switch, False, False, 0)
         card.pack_start(row, False, False, 0)
+        self.watch_row(row, key)
         return switch
+
+    # ------------------------------------------------------------------ live preview
+    def preview_settings(self):
+        """The settings as the controls show them now, including edits not saved yet."""
+        try:
+            values = dict(current_settings(self.path))
+        except (SettingsError, OSError):
+            values = dict(load_defaults())
+        # ly options this window does not edit, such as the box title.
+        try:
+            if os.path.isfile(DEFAULTS_FILE):
+                for k, v in parse_values(read_lines(DEFAULTS_FILE)).items():
+                    values.setdefault(k, v)
+            for k, v in parse_values(read_lines(self.path)).items():
+                if k not in values:
+                    values[k] = v
+        except OSError:
+            pass
+        if not hasattr(self, "switches"):
+            return values
+        if self.animation.get_active_id():
+            values["animation"] = self.animation.get_active_id()
+        values["animation_frame_delay"] = str(self.frame_delay.get_value_as_int())
+        values["animation_timeout_sec"] = str(self.timeout.get_value_as_int())
+        for key, (entry, _button) in self.colors.items():
+            text = entry.get_text().strip()
+            try:
+                validate(key, text)
+            except SettingsError:
+                if key in self.preview_valid:
+                    values[key] = self.preview_valid[key]
+                continue
+            self.preview_valid[key] = text
+            values[key] = text
+        if self.default_input.get_active_id():
+            values["default_input"] = self.default_input.get_active_id()
+        if self.bigclock.get_active_id():
+            values["bigclock"] = self.bigclock.get_active_id()
+        clock = self.clock.get_text()
+        try:
+            validate("clock", clock)
+            self.preview_valid["clock"] = clock
+            values["clock"] = clock
+        except SettingsError:
+            if "clock" in self.preview_valid:
+                values["clock"] = self.preview_valid["clock"]
+        for key, switch in self.switches.items():
+            values[key] = "true" if switch.get_active() else "false"
+        return values
+
+    def update_preview(self, flash_key=None):
+        if self.preview is None:
+            return
+        self.preview.set_settings(self.preview_settings())
+        if flash_key is not None and not self.loading:
+            import ly_preview
+            region = ly_preview.KEY_REGION.get(flash_key)
+            if region:
+                self.preview.flash(region)
+
+    def on_preview_entry(self, _entry, key):
+        if not self.loading:
+            self.update_preview(key)
+            if key in self.colors and key in self.preview_valid:
+                try:
+                    normalized = validate(key, self.preview_valid[key])
+                except SettingsError:
+                    normalized = self.preview_valid[key]
+                hexcolor = ly_color_to_hex(normalized)
+                if hexcolor:
+                    rgba = self.Gdk.RGBA()
+                    if rgba.parse(hexcolor):
+                        prev_loading = self.loading
+                        self.loading = True
+                        try:
+                            self.colors[key][1].set_rgba(rgba)
+                        finally:
+                            self.loading = prev_loading
+
+    def resize_preview(self, _frame, allocation):
+        if self.preview is None or self.closed or getattr(self.preview, "_destroyed", False):
+            return
+        if allocation.width <= 0 or allocation.height <= 0:
+            return
+        natural_w, natural_h = self.preview.preview.natural_size
+        height = round(allocation.width * natural_h / natural_w)
+        top = self.win.get_toplevel()
+        limit = 320
+        if isinstance(top, self.Gtk.Window) and top.get_allocated_height() > 1:
+            limit = min(limit, max(180, int(top.get_allocated_height() * 0.40)))
+        height = max(180, min(height, limit))
+        if self.preview.get_size_request()[1] == height:
+            return
+        # Defer set_size_request out of size-allocate to avoid re-entrant GTK layout.
+        self._pending_preview_height = height
+        if self._resize_idle is None:
+            self._resize_idle = self.GLib.idle_add(self._apply_preview_resize)
+
+    def _apply_preview_resize(self):
+        self._resize_idle = None
+        if self.closed or self.preview is None or getattr(self.preview, "_destroyed", False):
+            return False
+        height = self._pending_preview_height
+        if height is not None and self.preview.get_size_request()[1] != height:
+            self.preview.set_size_request(320, height)
+        return False
+
+    def detach_preview_pointer(self):
+        window = getattr(self, "preview_pointer_window", None)
+        if window is not None:
+            for handler in self.preview_pointer_handlers:
+                if window.handler_is_connected(handler):
+                    window.disconnect(handler)
+        self.preview_pointer_window = None
+        self.preview_pointer_handlers = []
+
+    def attach_preview_pointer(self, *_args):
+        top = self.win.get_toplevel()
+        window = top if isinstance(top, self.Gtk.Window) else None
+        if window is self.preview_pointer_window:
+            return
+        self.detach_preview_pointer()
+        if window is None or self.closed:
+            return
+        # Labels and boxes have no GdkWindow of their own, so follow the pointer on the
+        # whole window and find the row under it.
+        window.add_events(self.Gdk.EventMask.POINTER_MOTION_MASK
+                          | self.Gdk.EventMask.ENTER_NOTIFY_MASK
+                          | self.Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.preview_pointer_window = window
+        self.preview_pointer_handlers = [
+            window.connect(signal, self.on_preview_pointer)
+            for signal in ("motion-notify-event", "enter-notify-event", "leave-notify-event")
+        ]
+        self.preview_pointer_handlers.append(
+            window.connect("set-focus", self.on_preview_focus)
+        )
+
+    def _region_for_widget(self, widget):
+        w = widget
+        while w is not None:
+            region = getattr(w, "ly_preview_region", None)
+            if region is not None:
+                return region
+            if w is self.win:
+                break
+            w = w.get_parent()
+        return None
+
+    def on_preview_focus(self, window, focus_widget):
+        if self.closed or self.preview is None or window is not self.preview_pointer_window:
+            return
+        if window is not None:
+            if not window.get_realized():
+                return
+            if focus_widget is not None and not focus_widget.get_realized():
+                return
+        self.preview.set_hover(self._region_for_widget(focus_widget))
+
+    def on_preview_pointer(self, window, event):
+        if self.closed or self.preview is None or window is not self.preview_pointer_window:
+            return False
+        if not window.get_realized():
+            return False
+        Gdk = self.Gdk
+        gw = window.get_window()
+        source = getattr(event, "window", None)
+        if gw is None or source is None or gw.is_destroyed() or source.is_destroyed():
+            return False
+        if event.type == Gdk.EventType.LEAVE_NOTIFY:
+            if source == gw and event.detail not in (Gdk.NotifyType.INFERIOR,):
+                self.preview.set_hover(None)
+            return False
+
+        def contains(widget, ex, ey):
+            if not widget.get_realized() or not widget.get_mapped():
+                return False
+            point = widget.translate_coordinates(window, 0, 0)
+            if point is None:
+                return False
+            a = widget.get_allocation()
+            return point[0] <= ex < point[0] + a.width and point[1] <= ey < point[1] + a.height
+
+        try:
+            x, y = float(event.x), float(event.y)
+            for _ in range(32):
+                if source is None or source == gw or source.is_destroyed():
+                    break
+                dx, dy = source.get_position()
+                x += dx
+                y += dy
+                source = source.get_parent()
+        except Exception:
+            return False
+        if source != gw:
+            return False
+        hovered = None
+        if contains(self.preview_scroll, x, y):
+            for row, _key, region in self.preview_rows:
+                if contains(row, x, y):
+                    hovered = region
+                    break
+        # Keep a focused row highlighted when GTK sends enter events without matching a row.
+        if hovered is not None:
+            self.preview.set_hover(hovered)
+        elif event.type == Gdk.EventType.MOTION_NOTIFY:
+            self.preview.set_hover(None)
+        return False
+
+    def watch_row(self, row, key):
+        """Highlight the part of the preview a setting changes while its row is hovered
+        or one of its controls has focus."""
+        if self.preview is None:
+            return
+        import ly_preview
+        region = ly_preview.KEY_REGION.get(key)
+        self.preview_rows.append((row, key, region))
+        row.ly_preview_region = region
 
     # ------------------------------------------------------------------ state
     def command(self, args):
@@ -786,6 +1170,7 @@ class LoginScreenSettings:
             self.loading = False
             return
         self.settings = s
+        self.preview_valid = {k: s[k] for k in (*self.COLOR_KEYS, "clock") if k in s}
         self.animation.set_active_id(s["animation"] if s["animation"] in ANIMATIONS else None)
         self.frame_delay.set_value(int(s["animation_frame_delay"]) if s["animation_frame_delay"].isdigit() else 5)
         self.timeout.set_value(int(s["animation_timeout_sec"]) if s["animation_timeout_sec"].isdigit() else 0)
@@ -803,6 +1188,7 @@ class LoginScreenSettings:
         preset = matching_preset(s)
         self.preset_label.set_text(f"Current preset: {preset}" if preset else "Current preset: custom")
         self.loading = False
+        self.update_preview()
 
     def apply(self, args, ok_text):
         """Save through the CLI. When the config is not writable, run the same command with
@@ -828,17 +1214,53 @@ class LoginScreenSettings:
         self.reload()
 
     # ------------------------------------------------------------------ inline auth
+    def _sudo_cached(self):
+        try:
+            res = subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=5)
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def start_sudo(self, args, ok_text):
+        """Use a cached sudo timestamp if available; otherwise ask for the password inline
+        BEFORE spawning sudo so Cancel never runs sudo -A or trips pam_faillock."""
         self.busy = True
         self.auth_attempts = 0
         self.auth_cancelled = False
         self.auth_respond = None
-        self.win.set_status("Saving needs your password…")
+        self.pending_sudo = (args, ok_text)
+        self._pending_password = None
+        if self._sudo_cached():
+            self.win.set_status("Saving…")
+            self._launch_sudo_cached(args, ok_text)
+            return
+        self.show_inline_auth("Enter your password to save the login screen settings:", None)
+
+    def _launch_sudo_cached(self, args, ok_text):
+        cmd = ["sudo", "-n", *self.command(args)]
+
+        def worker():
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        stdin=subprocess.DEVNULL, text=True)
+                self.proc = proc
+                _out, err = proc.communicate(timeout=900)
+                rc = proc.returncode
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                rc, err = 1, str(exc)
+            self.GLib.idle_add(self.sudo_done, rc, err or "", ok_text)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_sudo(self, args, ok_text):
         try:
             server = AskpassIpcServer(self.on_askpass_request)
             wrapper = create_askpass_wrapper(server.socket_path)
         except OSError as err:
             self.busy = False
+            self.pending_sudo = None
+            self._pending_password = None
             self.win.set_status(f"Could not ask for the password ({err}); run ly-settings.sh with sudo",
                                 error=True)
             self.reload()
@@ -847,7 +1269,7 @@ class LoginScreenSettings:
         self.askpass_wrapper = wrapper
         env = dict(os.environ)
         env["SUDO_ASKPASS"] = wrapper
-        cmd = ["sudo", "-A", "-k", *self.command(args)]
+        cmd = ["sudo", "-A", *self.command(args)]
 
         def worker():
             try:
@@ -866,11 +1288,13 @@ class LoginScreenSettings:
         cancelled = self.auth_cancelled
         self.proc = None
         self.auth_respond = None
-        self.hide_inline_auth()
+        self.pending_sudo = None
+        self._pending_password = None
         self.teardown_askpass()
         self.busy = False
         if self.closed:
             return False
+        self.hide_inline_auth()
         if rc != 0 and not cancelled and ("password" in err.lower() or "authentication" in err.lower()):
             err = "The password was not accepted, so nothing was saved"
         self.finish(rc, err, ok_text, cancelled=cancelled)
@@ -885,14 +1309,20 @@ class LoginScreenSettings:
 
     def on_askpass_request(self, prompt, respond):
         """Called from the askpass server thread."""
-        if self.closed:
+        if self.closed or self.auth_cancelled:
             respond(False)
+            return
+        password = self._pending_password
+        if password is not None:
+            self._pending_password = None
+            respond(True, password)
             return
         self.GLib.idle_add(self.show_inline_auth, prompt, respond)
 
     def show_inline_auth(self, prompt, respond):
         if self.closed or not self.busy:
-            respond(False)
+            if respond is not None:
+                respond(False)
             return False
         # A newer request replaces an older prompt that was never answered.
         if self.auth_respond is not None and self.auth_respond is not respond:
@@ -928,7 +1358,8 @@ class LoginScreenSettings:
 
     def on_auth_submit(self, *_args):
         respond = self.auth_respond
-        if respond is None:
+        pending = self.pending_sudo
+        if respond is None and pending is None:
             return
         password = self.auth_entry.get_text()
         self.auth_entry.set_text("")
@@ -937,25 +1368,56 @@ class LoginScreenSettings:
             self.auth_error.show()
             self.auth_entry.grab_focus()
             return
-        self.auth_respond = None
         self.hide_inline_auth()
         self.win.set_status("Saving…")
-        respond(True, password)
+        if respond is not None:
+            self.auth_respond = None
+            respond(True, password)
+        else:
+            self._pending_password = password
+            self._launch_sudo(*pending)
         password = ""
 
     def on_auth_cancel(self, *_args):
         respond = self.auth_respond
+        pending = self.pending_sudo
         self.auth_cancelled = True
         self.auth_respond = None
+        self._pending_password = None
         self.hide_inline_auth()
+        if self.proc is None:
+            # sudo was never launched: finish cleanly with zero sudo invocations.
+            self.pending_sudo = None
+            self.busy = False
+            self.finish(1, "", pending[1] if pending else "", cancelled=True)
+            return
+        # Terminate sudo before closing askpass so canceling a retry does not
+        # record an extra PAM conversation failure.
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
         if respond is not None:
             respond(False)
 
     def on_destroy(self, *_args):
         self.closed = True
+        self.pending_sudo = None
+        self._pending_password = None
+        src = self._resize_idle
+        self._resize_idle = None
+        if src is not None:
+            self.GLib.source_remove(src)
+        if self._hierarchy_handler is not None and self.win.handler_is_connected(self._hierarchy_handler):
+            self.win.disconnect(self._hierarchy_handler)
+            self._hierarchy_handler = None
+
+        if hasattr(self, "preview_pointer_window"):
+            self.detach_preview_pointer()
         respond = self.auth_respond
         self.auth_respond = None
-        self.hide_inline_auth()
         if respond is not None:
             respond(False)
         proc = self.proc
@@ -968,24 +1430,30 @@ class LoginScreenSettings:
 
     # ------------------------------------------------------------------ actions
     def on_preset(self, _b, name):
+        if self.preview is not None:
+            self.preview.flash("animation")
         self.apply(["preset", name], f"Preset: {name}")
 
     def on_combo(self, combo, key):
         if not self.loading and combo.get_active_id():
+            self.update_preview(key)
             self.apply(["set", key, combo.get_active_id()], f"{key} = {combo.get_active_id()}")
 
     def on_spin(self, spin, key):
         if not self.loading:
             v = str(int(spin.get_value()))
+            self.update_preview(key)
             self.apply(["set", key, v], f"{key} = {v}")
 
     def on_switch(self, _s, state, key):
         if not self.loading:
             v = "true" if state else "false"
+            self.update_preview(key)
             self.apply(["set", key, v], f"{key} = {v}")
         return False
 
     def on_color_entry(self, entry, key):
+        self.update_preview(key)
         self.apply(["set", key, entry.get_text()], f"{key} saved")
 
     def on_color_button(self, button, key):
@@ -993,9 +1461,12 @@ class LoginScreenSettings:
             return
         c = button.get_rgba()
         value = "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+        self.preview_valid[key] = value
+        self.update_preview(key)
         self.apply(["set", key, value], f"{key} saved")
 
     def on_clock(self, entry):
+        self.update_preview("clock")
         self.apply(["set", "clock", entry.get_text()], "Clock saved")
 
     def on_reset(self, _b=None):

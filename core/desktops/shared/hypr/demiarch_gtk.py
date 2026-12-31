@@ -4293,15 +4293,18 @@ def _scrolled_windows_in(widget, found):
 
 
 def _scroll_focus_into_view(window):
+    window._demiarch_scroll_idle = None
+    if getattr(window, "_demiarch_destroyed", False) or not window.get_realized():
+        return False
     focus = window.get_focus()
-    if focus is None:
+    if focus is None or not focus.get_realized() or not focus.get_mapped():
         return False
     for scroll in _scrolled_windows_in(window, []):
-        if not focus.is_ancestor(scroll):
+        if not scroll.get_realized() or not focus.is_ancestor(scroll):
             continue
         child = scroll.get_child()
         content = child.get_child() if isinstance(child, Gtk.Viewport) else child
-        if content is None:
+        if content is None or not content.get_realized():
             continue
         pos = focus.translate_coordinates(content, 0, 0)
         if not pos:
@@ -4320,15 +4323,20 @@ def install_window_scroll_guards(window):
     if getattr(window, "_demiarch_scroll_keys", False):
         return
     window._demiarch_scroll_keys = True
+    window._demiarch_scroll_idle = None
+    window._demiarch_destroyed = False
 
     def on_key(_widget, event):
-        if event.keyval in _keyboard_focus_keys():
-            GLib.idle_add(_scroll_focus_into_view, window)
+        if not window._demiarch_destroyed and event.keyval in _keyboard_focus_keys():
+            if window._demiarch_scroll_idle is None:
+                window._demiarch_scroll_idle = GLib.idle_add(_scroll_focus_into_view, window)
         return False
 
-    def on_map(_widget, _event):
+    def on_map(_widget, *_args):
         # Defer the scroll-guard walk and run it once per map. A map that arrives
         # while that work is queued or running does not queue it again.
+        if window._demiarch_destroyed:
+            return False
         panel_debug_log("map-handler", window=type(window).__name__, handler="scroll-guards")
         if getattr(window, "_demiarch_scroll_map_pending", False):
             return False
@@ -4336,8 +4344,9 @@ def install_window_scroll_guards(window):
 
         def _deferred_scroll_guards():
             try:
-                for scroll in _scrolled_windows_in(window, []):
-                    install_scroll_guard(scroll)
+                if not window._demiarch_destroyed:
+                    for scroll in _scrolled_windows_in(window, []):
+                        install_scroll_guard(scroll)
             finally:
                 window._demiarch_scroll_map_pending = False
             return False
@@ -4345,8 +4354,17 @@ def install_window_scroll_guards(window):
         GLib.idle_add(_deferred_scroll_guards)
         return False
 
+    def on_destroy(_widget):
+        window._demiarch_destroyed = True
+        src = window._demiarch_scroll_idle
+        window._demiarch_scroll_idle = None
+        if src is not None:
+            GLib.source_remove(src)
+
     window.connect("key-press-event", on_key)
+    window.connect("map", on_map)
     window.connect("map-event", on_map)
+    window.connect("destroy", on_destroy)
 
 
 def _clamp_adjustment(adj, value):
@@ -4559,7 +4577,11 @@ def _toplevel_point(toplevel, event):
     x = float(getattr(event, "x", 0.0) or 0.0)
     y = float(getattr(event, "y", 0.0) or 0.0)
     guard = 0
-    while window is not None and top_window is not None and window != top_window and guard < 32:
+    if top_window is None or top_window.is_destroyed():
+        return x, y
+    while window is not None and window != top_window and guard < 32:
+        if window.is_destroyed():
+            break
         px, py = window.get_position()
         x += px
         y += py
@@ -4606,7 +4628,7 @@ def _apply_pointer_cursor(toplevel, _event, desired):
     entries give their text window the text cursor, so only the toplevel is changed.
     """
     top_window = toplevel.get_window()
-    if top_window is None:
+    if top_window is None or top_window.is_destroyed():
         return
     pointer = _pointer_cursor(toplevel.get_display(), "pointer")
     if pointer is None:

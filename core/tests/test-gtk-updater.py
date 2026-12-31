@@ -281,6 +281,7 @@ class PrivilegeAndWiringTests(unittest.TestCase):
                 fh.write(
                     "#!/usr/bin/env bash\n"
                     'printf "%s\n" "$*" >> "$MOCK_SUDO_LOG"\n'
+                    'if [[ $1 == -n ]]; then echo sudo: a password is required >&2; exit 1; fi\n'
                     "exit 0\n"
                 )
             os.chmod(mock_sudo, 0o755)
@@ -307,8 +308,9 @@ class PrivilegeAndWiringTests(unittest.TestCase):
             with open(log_file) as fh:
                 lines = [l.strip() for l in fh if l.strip()]
             # Must use single sudo -A invocation (no double prompt, no TTY hang)
-            self.assertEqual(len(lines), 1)
-            self.assertTrue(lines[0].startswith("-A env DEMIARCH_SUDO_SESSION=1"))
+            self.assertEqual(len(lines), 2)
+            self.assertTrue(lines[0].startswith("-n env "))
+            self.assertTrue(lines[1].startswith("-A env DEMIARCH_SUDO_SESSION=1"))
 
     def test_updates_sh_gui_vs_terminal_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:

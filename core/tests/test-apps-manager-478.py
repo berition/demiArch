@@ -59,6 +59,10 @@ log=${STUB_LOG:-/dev/null}
 printf 'sudo %s\n' "$*" >> "$log"
 ask=0
 for a in "$@"; do [[ $a == -A ]] && ask=1; done
+if [[ ${1:-} == -n && -z ${STUB_SUDO_CACHED:-} ]]; then
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
 if (( ask )) && [[ -z ${STUB_SUDO_CACHED:-} && -n ${SUDO_ASKPASS:-} ]]; then
   ok=0
   for try in 1 2 3; do
@@ -394,6 +398,24 @@ class GtkTests(Base):
         self.submit("nautilus", "correct horse")
         self.wait_idle()
         self.assertEqual(self.app.rows["nautilus"]["state"], "installed")
+
+    def test_inline_auth_cancel_never_runs_sudo(self):
+        self.need_password()
+        for attempt in range(1, 4):
+            self.app.rows["nautilus"]["control"].clicked()
+            self.wait_auth("nautilus")
+            row = self.app.rows["nautilus"]
+            self.submit("nautilus", "")
+            self.assertTrue(self.auth_visible("nautilus"))
+            cancel = [b for b in self.buttons(row["auth_box"]) if b.get_label() == "Cancel"][0]
+            cancel.clicked()
+            self.wait_idle()
+            self.assertFalse(self.auth_visible("nautilus"))
+            self.assertIsNone(self.local_conf())
+            calls = [l for l in self.stub_log().splitlines() if l.startswith("sudo ")]
+            # Only the initial non-interactive check; no authentication attempt reaches sudo.
+            self.assertEqual(len(calls), attempt, calls)
+            self.assertTrue(all(c.startswith("sudo -n ") for c in calls), calls)
 
     def test_cached_sudo_asks_nothing_and_shows_progress(self):
         self.need_password()
