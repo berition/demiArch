@@ -164,19 +164,39 @@ def first_of(fmt, tokens):
     return best
 
 
-def apply_time_locale(loc):
-    if not loc or is_c_locale(loc) or not locale_generated(loc):
-        try:
-            locale.setlocale(locale.LC_TIME, "C")
-        except locale.Error:
-            pass
-        return
+def _try_set_time_locale(loc):
+    """Set LC_TIME directly in-process without spawning 'locale -a'. Returns True on success."""
+    if not loc or is_c_locale(loc):
+        return False
     for candidate in (loc, loc.replace("UTF-8", "utf8"), loc.replace("utf8", "UTF-8")):
         try:
             locale.setlocale(locale.LC_TIME, candidate)
-            return
+            return True
         except locale.Error:
             continue
+    return False
+
+
+def apply_time_locale(loc):
+    if _try_set_time_locale(loc):
+        return
+    try:
+        locale.setlocale(locale.LC_TIME, "C")
+    except locale.Error:
+        pass
+
+
+def _nl_langinfo_fmt(attr, loc, keyword):
+    """Read d_fmt / t_fmt in-process via locale.nl_langinfo, falling back to 'locale <kw>'."""
+    code = getattr(locale, attr, None)
+    if code is not None:
+        try:
+            val = locale.nl_langinfo(code)
+            if val:
+                return val
+        except (AttributeError, locale.Error):
+            pass
+    return locale_keyword(loc, keyword)
 
 
 def locale_model(loc=None):
@@ -189,13 +209,12 @@ def locale_model(loc=None):
         "first_weekday": DEFAULT_FIRST_WEEKDAY,
         "month_first": False,
     }
-    if is_c_locale(loc) or not locale_generated(loc):
+    if is_c_locale(loc) or not _try_set_time_locale(loc):
         apply_time_locale("C")
         model["weekdays"] = weekday_labels(model["first_weekday"])
         return model
-    apply_time_locale(loc)
-    d_fmt = locale_keyword(loc, "d_fmt")
-    t_fmt = locale_keyword(loc, "t_fmt")
+    d_fmt = _nl_langinfo_fmt("D_FMT", loc, "d_fmt")
+    t_fmt = _nl_langinfo_fmt("T_FMT", loc, "t_fmt")
     month = first_of(d_fmt, ("%m", "%b", "%B", "%h"))
     day = first_of(d_fmt, ("%d", "%e"))
     if month is not None and day is not None and month < day:

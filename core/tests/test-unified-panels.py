@@ -1144,5 +1144,146 @@ class HyprlandSocketAndTimingTests(unittest.TestCase):
             self.assertIn("t_mono_ms=", text)
 
 
+    def test_switch_with_changed_reserved_geometry_computes_fresh_8px_gap(self):
+        """Each panel open computes fresh reserved geometry rather than reusing stale bar offsets."""
+        mon = {
+            "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 0, "focused": True, "reserved": [0, 44, 0, 44],
+        }
+        client = {
+            "address": "0xabc", "class": "org.demiarch.panel.northeast",
+            "pid": os.getpid(), "mapped": True, "at": [2292, 57], "size": [260, 269],
+        }
+        dispatches = []
+
+        def query(args):
+            if args == ["clients"]:
+                return [dict(client)]
+            if args == ["monitors"]:
+                return [dict(mon)]
+            if args == ["cursorpos"]:
+                return {"x": 2400, "y": 20}
+            return []
+
+        def dispatch(expr):
+            dispatches.append(expr)
+            m = re.search(r"x = (-?\d+), y = (-?\d+)", expr)
+            if m:
+                client["at"] = [int(m.group(1)), int(m.group(2))]
+            return True
+
+        placer = dg.FloatingPopupPlacer(
+            None, "northeast", "org.demiarch.panel.northeast",
+            hypr_query=query, hypr_dispatch=dispatch,
+        )
+        # First open at reserved=[0, 44, 0, 44] -> y = 44 + 8 = 52.
+        placer.place_once()
+        self.assertEqual(client["at"], [2292, 52])
+        self.assertFalse(placer._user_dragged)
+
+        # Simulate reserved changing (e.g. bar height / exclusive zone changed to 48) on switch.
+        mon["reserved"] = [0, 48, 0, 48]
+        placer.place_once()
+        self.assertEqual(client["at"], [2292, 56])
+        self.assertFalse(placer._user_dragged)
+
+        # And back to 44 on next panel open -> fresh geometry gives y = 52.
+        mon["reserved"] = [0, 44, 0, 44]
+        client["at"] = [2292, 57]
+        placer2 = dg.FloatingPopupPlacer(
+            None, "northeast", "org.demiarch.panel.northeast",
+            hypr_query=query, hypr_dispatch=dispatch,
+        )
+        placer2.place_once()
+        self.assertEqual(client["at"], [2292, 52])
+
+    def test_hyprfocus_5px_slide_does_not_overshoot_and_settle_check_corrects_drift(self):
+        """A transient -5px hyprfocus slide must not trigger a +5px overshoot, and post-reveal drift is corrected."""
+        mon = {
+            "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 0, "focused": True, "reserved": [0, 44, 0, 44],
+        }
+        # Power at northeast: target is (2292, 52). hyprfocus slides it up to y=47.
+        client = {
+            "address": "0xdef", "class": "org.demiarch.panel.northeast",
+            "pid": os.getpid(), "mapped": True, "at": [2292, 47], "size": [260, 269],
+        }
+        dispatches = []
+
+        def query(args):
+            if args == ["clients"]:
+                return [dict(client)]
+            if args == ["monitors"]:
+                return [dict(mon)]
+            if args == ["cursorpos"]:
+                return {"x": 2400, "y": 20}
+            return []
+
+        def dispatch(expr):
+            dispatches.append(expr)
+            m = re.search(r"x = (-?\d+), y = (-?\d+)", expr)
+            if m:
+                client["at"] = [int(m.group(1)), int(m.group(2))]
+            return True
+
+        placer = dg.FloatingPopupPlacer(
+            None, "northeast", "org.demiarch.panel.northeast",
+            hypr_query=query, hypr_dispatch=dispatch,
+        )
+        placer._compositor_placed = True
+        # First poll sees y=47 (ty - 5): must defer, NOT dispatch window.move while mid-slide.
+        placer.place_once()
+        self.assertEqual(dispatches, [])
+        # Once hyprfocus finishes, window is at y=52: already_at_target, still 0 moves.
+        client["at"] = [2292, 52]
+        placer.place_once()
+        self.assertEqual(dispatches, [])
+        self.assertTrue(placer._placed_once)
+
+        # If a panel drifts +5px downward post-reveal (y=57 top, or bottom=1393), settle_check fixes it.
+        client["at"] = [2292, 57]
+        moved = placer.settle_check()
+        self.assertTrue(moved)
+        self.assertEqual(client["at"], [2292, 52])
+        self.assertFalse(placer._user_dragged)
+
+    def test_sound_defer_load_skips_sync_pactl_and_parses_info_defaults(self):
+        """SoundWindow(defer_load=True) avoids blocking __init__ on pactl; collect_state reuses info defaults."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sound_defer_test", HYPR_DIR / "sound.py")
+        sound_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sound_mod)
+        # 1. _defaults_from_info avoids extra get-default-sink / get-default-source calls.
+        calls = []
+        def fake_run_pactl(args, pactl=None, timeout=8):
+            calls.append(list(args))
+            if args == ["info"]:
+                return 0, "Default Sink: sink0\nDefault Source: src0\n", ""
+            if args[:3] == ["-f", "json", "list"]:
+                return 0, "[]", ""
+            return 0, "", ""
+        with mock.patch.object(sound_mod, "run_pactl", side_effect=fake_run_pactl):
+            st = sound_mod.collect_state()
+        self.assertTrue(st["available"])
+        self.assertEqual(st["default_sink"], "sink0")
+        self.assertEqual(st["default_source"], "src0")
+        self.assertNotIn(["get-default-sink"], calls)
+        self.assertNotIn(["get-default-source"], calls)
+
+        # 2. SoundWindow(..., defer_load=True) must not call collect_state synchronously in __init__.
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            return
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gdk, Gtk
+        dg.init()
+        with mock.patch.object(sound_mod, "collect_state", side_effect=AssertionError("sync collect_state in __init__")):
+            with mock.patch.object(sound_mod.SoundWindow, "refresh_async", return_value=False) as m_async:
+                sw = sound_mod.SoundWindow(dg, Gtk, Gdk, anchor="southeast", defer_load=True)
+                sw.win.destroy()
+        # refresh_async is scheduled via GLib.idle_add, not called synchronously.
+        self.assertEqual(m_async.call_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

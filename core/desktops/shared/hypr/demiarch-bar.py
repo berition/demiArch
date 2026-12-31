@@ -4715,6 +4715,21 @@ TRAY_MENU_PAD = 4
 TRAY_MENU_TIMEOUT_MS = 1500
 
 
+def compute_tray_backdrop_margins(cfg):
+    """Return (top_margin, bottom_margin) for TrayMenuBackdrop so bar buttons stay clickable.
+
+    When bars are always visible, exclusive_zone=0 on the backdrop lets the compositor
+    exclude their reserved strips automatically. When auto_hide is enabled, bars reserve
+    0 exclusive zone, so the backdrop leaves explicit margins for shown bars.
+    """
+    if not isinstance(cfg, dict) or not cfg.get("auto_hide", False):
+        return 0, 0
+    bar_h = max(0, int(cfg.get("bar_height", BAR_HEIGHT) or BAR_HEIGHT))
+    top_m = bar_h if cfg.get("show_top", True) else 0
+    bot_m = bar_h if cfg.get("show_bottom", True) else 0
+    return top_m, bot_m
+
+
 def dbusmenu_label_text(label):
     """Strip dbusmenu mnemonic underscores ("_Open" -> "Open", "__" -> "_")."""
     text = str(label or "")
@@ -6171,7 +6186,15 @@ def run_bar_daemon():
                     GtkLayerShell.init_for_window(self)
                     GtkLayerShell.set_namespace(self, "demiarch-tray-menu-backdrop")
                     GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
-                    GtkLayerShell.set_exclusive_zone(self, -1)
+                    # 0 respects the bars' reserved areas so clicking bar buttons (Power,
+                    # Settings Hub, etc.) reaches the bar instead of being eaten by the backdrop.
+                    GtkLayerShell.set_exclusive_zone(self, 0)
+                    cfg = getattr(getattr(host, "app", None), "cfg", None)
+                    top_m, bot_m = compute_tray_backdrop_margins(cfg)
+                    if top_m:
+                        GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, top_m)
+                    if bot_m:
+                        GtkLayerShell.set_margin(self, GtkLayerShell.Edge.BOTTOM, bot_m)
                     GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
                     if monitor is not None:
                         GtkLayerShell.set_monitor(self, monitor)
@@ -6511,6 +6534,25 @@ def run_bar_daemon():
                 win.set_visual(visual)
             win.connect("size-allocate", lambda w, _a: self._schedule_input_shape(w))
             win.connect("configure-event", lambda w, _e: (self._schedule_input_shape(w), False)[1])
+            win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            win.connect("button-press-event", self._on_bar_button_press)
+
+        def _dismiss_tray_menu(self):
+            sni = getattr(self, "sni_host", None)
+            if sni is not None and (sni._active_menu is not None or sni._pending_menu is not None):
+                sni.close_tray_menu()
+
+        def _on_bar_button_press(self, *_args):
+            self._dismiss_tray_menu()
+            return False
+
+        def _launch_bar_cmd(self, cmd):
+            self._dismiss_tray_menu()
+            _spawn_detached(cmd)
+
+        def _launch_bar_panel(self, source, cmd):
+            self._dismiss_tray_menu()
+            _spawn_bar_panel(source, cmd)
 
         def _make_apps_button(self):
             apps_btn = Gtk.Button()
@@ -6533,7 +6575,7 @@ def run_bar_daemon():
                 apps_btn.set_label("dA")
             apps_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: self._launch_bar_cmd(
                     [os.path.join(config_home(), "hypr", "launcher.sh"), "--anchor", "southwest"]
                 ),
             )
@@ -6557,7 +6599,7 @@ def run_bar_daemon():
             settings_btn.set_tooltip_text("demiArch settings")
             settings_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: self._launch_bar_cmd(
                     [os.path.join(config_home(), "hypr", "settings.sh"), "--anchor", "northwest"]
                 ),
             )
@@ -6592,7 +6634,7 @@ def run_bar_daemon():
             date_btn.get_style_context().add_class("demiarch-clock-date")
             date_btn.connect(
                 "clicked",
-                lambda *_: _spawn_bar_panel(
+                lambda *_: self._launch_bar_panel(
                     "calendar-date",
                     [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
@@ -6603,7 +6645,7 @@ def run_bar_daemon():
             time_btn.get_style_context().add_class("demiarch-clock-time")
             time_btn.connect(
                 "clicked",
-                lambda *_: _spawn_bar_panel(
+                lambda *_: self._launch_bar_panel(
                     "calendar-time",
                     [os.path.join(config_home(), "hypr", "calendar-panel.py")],
                 ),
@@ -6618,7 +6660,7 @@ def run_bar_daemon():
             power_btn.set_tooltip_text("Lock, log out, restart or shut down")
             power_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(
+                lambda *_: self._launch_bar_cmd(
                     [os.path.join(config_home(), "hypr", "power.sh"), "--anchor", "northeast"]
                 ),
             )
@@ -6673,7 +6715,7 @@ def run_bar_daemon():
             mode_btn = Gtk.Button(label="Float")
             for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
                 mode_btn.get_style_context().add_class(cls)
-            mode_btn.connect("clicked", lambda *_: _spawn_detached(["demiarch", "mode", "toggle"]))
+            mode_btn.connect("clicked", lambda *_: self._launch_bar_cmd(["demiarch", "mode", "toggle"]))
 
             upd_btn = Gtk.Button(label="")
             for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
@@ -6682,7 +6724,7 @@ def run_bar_daemon():
             upd_btn.set_visible(False)
             upd_btn.connect(
                 "clicked",
-                lambda *_: _spawn_detached(updates_click_cmd("bottom")),
+                lambda *_: self._launch_bar_cmd(updates_click_cmd("bottom")),
             )
             upd_btn.connect("button-press-event", self._on_updates_button_press)
 
@@ -6694,7 +6736,7 @@ def run_bar_daemon():
             )
             audio_btn.connect(
                 "clicked",
-                lambda *_: _spawn_bar_panel(
+                lambda *_: self._launch_bar_panel(
                     "sound",
                     [os.path.join(config_home(), "hypr", "sound.sh"), "--anchor", "southeast"],
                 ),
@@ -6712,7 +6754,7 @@ def run_bar_daemon():
             net_btn.set_tooltip_text("Click to change the network")
             net_btn.connect(
                 "clicked",
-                lambda *_: _spawn_bar_panel(
+                lambda *_: self._launch_bar_panel(
                     "network-manager",
                     [
                         os.path.join(config_home(), "hypr", "network-manager.sh"),
@@ -6733,7 +6775,7 @@ def run_bar_daemon():
             bt_btn.set_tooltip_text("Bluetooth: click to pair or connect")
             bt_btn.connect(
                 "clicked",
-                lambda *_: _spawn_bar_panel(
+                lambda *_: self._launch_bar_panel(
                     "bluetooth",
                     [os.path.join(config_home(), "hypr", "bluetooth.sh"), "--anchor", "southeast"],
                 ),
@@ -6742,7 +6784,7 @@ def run_bar_daemon():
             notif_btn = Gtk.Button(label=self.swaync_state["label"])
             for cls in ("demiarch-btn", "demiarch-grad-card", "demiarch-bot-right-card"):
                 notif_btn.get_style_context().add_class(cls)
-            notif_btn.connect("clicked", lambda *_: _spawn_detached(["swaync-client", "-t", "-sw"]))
+            notif_btn.connect("clicked", lambda *_: self._launch_bar_cmd(["swaync-client", "-t", "-sw"]))
             notif_btn.connect("button-press-event", self._on_notif_button_press)
 
             for w in (tray_box, mode_btn, upd_btn, audio_btn, net_btn, bt_btn, notif_btn):
@@ -6800,7 +6842,7 @@ def run_bar_daemon():
 
         def _on_updates_button_press(self, _widget, event):
             if event.button == 3:
-                _spawn_detached(
+                self._launch_bar_cmd(
                     [
                         os.path.join(config_home(), "waybar", "updates.sh"),
                         "menu",

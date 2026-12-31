@@ -11,12 +11,14 @@ southeast corner panel when opened from the bar with --anchor southeast.
   sound.py --status            print cards, profiles, offered outputs and the saved choice
   sound.py watch               keep the chosen or HDMI output across HDMI disconnects (#605)
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
@@ -146,9 +148,21 @@ def _default_name(kind, pactl=None):
     return ""
 
 
+def _defaults_from_info(info_output):
+    """Extract Default Sink and Default Source from 'pactl info' stdout."""
+    default_sink = ""
+    default_source = ""
+    for line in (info_output or "").splitlines():
+        if line.startswith("Default Sink:"):
+            default_sink = line.split(":", 1)[1].strip()
+        elif line.startswith("Default Source:"):
+            default_source = line.split(":", 1)[1].strip()
+    return default_sink, default_source
+
+
 def collect_state(pactl=None):
     """Snapshot of outputs, inputs and application streams."""
-    rc, _, err = run_pactl(["info"], pactl=pactl)
+    rc, info_out, err = run_pactl(["info"], pactl=pactl)
     if rc == 127:
         return {
             "available": False,
@@ -170,8 +184,11 @@ def collect_state(pactl=None):
             "default_source": "",
         }
 
-    default_sink = _default_name("sink", pactl=pactl)
-    default_source = _default_name("source", pactl=pactl)
+    default_sink, default_source = _defaults_from_info(info_out)
+    if not default_sink:
+        default_sink = _default_name("sink", pactl=pactl)
+    if not default_source:
+        default_source = _default_name("source", pactl=pactl)
 
     def load(kind_cmd, kind, default_name=""):
         rc_json, out_json, _ = run_pactl(["-f", "json", "list", kind_cmd], pactl=pactl)
@@ -190,14 +207,26 @@ def collect_state(pactl=None):
             item["default"] = bool(default_name) and item["name"] == default_name
         return items
 
-    sinks = load("sinks", "sink", default_sink)
-    sources = load("sources", "source", default_source)
-    streams = load("sink-inputs", "stream")
+    def load_cards():
+        try:
+            return list_cards(pactl=pactl)
+        except Exception:  # never leave the Sound panel stuck on a card-data error
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_sinks = pool.submit(load, "sinks", "sink", default_sink)
+        f_sources = pool.submit(load, "sources", "source", default_source)
+        f_streams = pool.submit(load, "sink-inputs", "stream")
+        f_cards = pool.submit(load_cards)
+        sinks = f_sinks.result()
+        sources = f_sources.result()
+        streams = f_streams.result()
+        cards = f_cards.result()
     # Outputs on the card's other profiles (#605). Card data that cannot be read leaves the
     # sink list as it is.
     try:
-        sinks = sinks + profile_outputs(list_cards(pactl=pactl), sinks)
-    except Exception:  # never leave the Sound panel stuck on a card-data error
+        sinks = sinks + profile_outputs(cards, sinks)
+    except Exception:
         pass
     return {
         "available": True,
@@ -252,17 +281,20 @@ def run_gui(anchor=None):
         return 1
 
     dg.init(dg.PANEL_CLASS if anchor else dg.APP_CLASS)
-    app = SoundWindow(dg, Gtk, Gdk, anchor=anchor)
+    app = SoundWindow(dg, Gtk, Gdk, anchor=anchor, defer_load=True)
     app.show_all()
     Gtk.main()
     return 0
 
 
 class SoundWindow:
-    def __init__(self, dg, Gtk, Gdk, anchor=None, host=None):
+    def __init__(self, dg, Gtk, Gdk, anchor=None, host=None, defer_load=False):
         self.dg, self.Gtk = dg, Gtk
         self.state = None
         self._suppress = False
+        self._destroyed = False
+        self._load_gen = 0
+        self._anchor = anchor
         title = "Sound"
         if host is not None:
             # host: an EmbeddedSettingsPage of the combined Settings window (#661).
@@ -272,19 +304,40 @@ class SoundWindow:
                                                anchor=anchor, app_id="sound")
         else:
             self.win = dg.SettingsWindow(title, 720, 640, subtitle="Loading…")
+        self.win.connect("destroy", self._on_destroy)
         self.win.add_header_button("Refresh", self.on_refresh, at_start=True)
 
         mute_box, self.mute_switch = dg.header_switch("Mute", self.on_mute)
         self.win.header.pack_end(mute_box)
 
         self.scroll, self.body = dg.scrolled_card_list(self.win)
-        self.refresh()
+        if defer_load:
+            self._render_placeholder()
+            from gi.repository import GLib
+            GLib.idle_add(self.refresh_async)
+        else:
+            self.refresh()
+
+    def _on_destroy(self, *_args):
+        self._destroyed = True
+
+    def _render_placeholder(self):
+        """Render lightweight placeholders before first paint so the panel maps immediately."""
+        for child in list(self.body.get_children()):
+            self.body.remove(child)
+        for heading in ("Output", "Input", "Applications"):
+            self._section(heading)
+            self.body.pack_start(self._empty("Loading…"), False, False, 0)
+        self.win.set_status("Loading sound devices…")
+        self.body.show_all()
 
     def show_all(self):
         self.win.show_all()
 
-    def refresh(self, status_after=None, error_after=False):
-        self.state = collect_state()
+    def _apply_state(self, state, status_after=None, error_after=False):
+        if self._destroyed:
+            return False
+        self.state = state
         self.render(self.state)
         if status_after:
             self.win.set_status(status_after, error=error_after)
@@ -299,6 +352,29 @@ class SoundWindow:
             else:
                 self.win.set_status("No output devices")
                 self.win.header.set_subtitle("No output")
+        return False
+
+    def refresh_async(self, status_after=None, error_after=False):
+        if self._destroyed:
+            return False
+        from gi.repository import GLib
+        self._load_gen += 1
+        gen = self._load_gen
+
+        def _work():
+            state = collect_state()
+            def _done():
+                if self._destroyed or gen != self._load_gen:
+                    return False
+                return self._apply_state(state, status_after=status_after, error_after=error_after)
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_work, name="sound-load", daemon=True).start()
+        return False
+
+    def refresh(self, status_after=None, error_after=False):
+        self._load_gen += 1
+        self._apply_state(collect_state(), status_after=status_after, error_after=error_after)
 
     def render(self, state):
         with self.dg.preserve_scroll(self.dg.scrolled_ancestor(self.body)):
