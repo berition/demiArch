@@ -227,6 +227,72 @@ class AutoUpdateInlineAuthTests(unittest.TestCase):
         self.assertEqual(self.lines(self.log), ["auto-update enable"])
         self.assertFalse(w.auto_update_busy)
 
+    def test_inline_auth_cancel_never_runs_sudo(self):
+        import shlex
+        from unittest import mock
+
+        binary = os.path.join(self.tmp, "bin")
+        os.mkdir(binary)
+        sudo_log = os.path.join(self.tmp, "sudo.log")
+        root = os.path.join(self.tmp, "root")
+        os.makedirs(os.path.join(root, "bin"))
+
+        def write(path, lines):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(["#!/usr/bin/env bash", *lines, ""]))
+            os.chmod(path, 0o755)
+
+        write(os.path.join(binary, "sudo"), [
+            'echo "$*" >> "$TEST_SUDO_LOG"',
+            'if [[ $1 == -n ]]; then echo "sudo: a password is required" >&2; exit 1; fi',
+            'if [[ $1 == -A ]]; then',
+            '  pw=$("$SUDO_ASKPASS" "password:") || exit 1',
+            '  [[ $pw == "$FAKE_PASSWORD" ]] || exit 1',
+            '  shift',
+            '  exec "$@"',
+            'fi',
+            'exit 1',
+        ])
+        write(os.path.join(root, "bin", "demiarch"), [
+            """sed -i 's/^DEMIARCH_AUTO_UPDATE=.*/DEMIARCH_AUTO_UPDATE="on"/' "$FAKE_STATE" """,
+        ])
+        write(self.fake, [
+            "source " + shlex.quote(os.path.join(CORE_DIR, "lib", "common.sh")),
+            'sudo_run_tool "$@"',
+        ])
+        env = {
+            "PATH": binary + os.pathsep + os.environ.get("PATH", ""),
+            "TEST_SUDO_LOG": sudo_log,
+            "DEMIARCH_ROOT": root,
+            "TMPDIR": self.tmp,
+        }
+        with mock.patch.dict(os.environ, env):
+            w = self.open_window()
+            try:
+                for attempt in range(1, 4):
+                    w.auto_update_switch.set_active(True)
+                    self.wait_prompt(w)
+                    w.auth_entry.set_text("")
+                    w._submit_inline_auth()
+                    pump(self.Gtk, 60)
+                    self.assertTrue(w.auth_active)
+                    w.auth_cancel_btn.clicked()
+                    self.assert_settled(w, "off")
+                    calls = self.lines(sudo_log)
+                    # Only the initial non-interactive check; no authentication attempt reaches sudo.
+                    self.assertEqual(len(calls), attempt, calls)
+                    self.assertTrue(all(c.startswith("-n ") for c in calls), calls)
+
+                w.auto_update_switch.set_active(True)
+                self.wait_prompt(w)
+                self.submit(w, PASSWORD)
+                self.assert_settled(w, "on")
+                calls = self.lines(sudo_log)
+                self.assertEqual(sum(c.startswith("-A ") for c in calls), 1, calls)
+                self.assertNotIn(PASSWORD, "\n".join(calls))
+            finally:
+                w.request_close()
+
     def test_escape_cancels_prompt_without_closing_window(self):
         self.write_state("on")
         w = self.open_window()

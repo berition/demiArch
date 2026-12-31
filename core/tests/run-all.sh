@@ -86,6 +86,7 @@ standalone=(
   test-lua55-for-loop-const
   test-ly-sessions-236
   test-ly-settings-140
+  test-ly-preview-688
   test-magic-lamp-279
   test-magic-lamp-514
   test-magic-lamp-558

@@ -114,11 +114,141 @@ _sudo_use_askpass() {
   [[ ! -t 0 && -n ${SUDO_ASKPASS:-} ]]
 }
 
+# _sudo_preprompt SUDO_ARGS...: get the password from the graphical helper before starting
+# sudo. Cancel or an empty answer never starts an authentication attempt, which PAM could
+# count as a failed login. The password is held only in memory and passed through a FIFO.
+_sudo_preprompt() {
+  local _pre_pw='' _pre_dir='' _pre_holder='' _pre_rc=0 _pre_parent=$BASHPID
+  if ! _pre_pw=$("$SUDO_ASKPASS" "[sudo] password for $(id -un):"); then
+    printf 'error: authentication cancelled; nothing was changed\n' >&2
+    return 1
+  fi
+  if [[ -z $_pre_pw ]]; then
+    printf 'error: no password was provided; nothing was changed\n' >&2
+    return 1
+  fi
+  _pre_dir=$(mktemp -d "${TMPDIR:-/tmp}/demiarch-preauth.XXXXXX") || return 1
+  if ! mkfifo -m 600 "$_pre_dir/password" || ! mkdir "$_pre_dir/first"; then
+    rm -rf -- "$_pre_dir"
+    return 1
+  fi
+  {
+    printf '#!/usr/bin/env bash\nset -u\n'
+    printf 'dir=%q\noriginal=%q\n' "$_pre_dir" "$SUDO_ASKPASS"
+    cat <<'ASKPASS'
+if rmdir -- "$dir/first" 2>/dev/null; then
+  password=''
+  IFS= read -r password < "$dir/password" || true
+else
+  password=$("$original" "$@") || exit 1
+fi
+[[ -n $password ]] || exit 1
+printf '%s\n' "$password"
+ASKPASS
+  } > "$_pre_dir/askpass"
+  chmod 700 "$_pre_dir/askpass"
+
+  # The holder stops if its parent goes away, and does not keep the caller's pipes open.
+  python3 -c '
+import os, sys, time
+path, parent = sys.argv[1], int(sys.argv[2])
+data = sys.stdin.buffer.read()
+while os.getppid() == parent:
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        if not os.path.exists(path):
+            sys.exit(0)
+        time.sleep(0.05)
+        continue
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    sys.exit(0)
+' "$_pre_dir/password" "$_pre_parent" < <(printf '%s\n' "$_pre_pw") >/dev/null 2>&1 &
+  _pre_holder=$!
+  _pre_pw=''
+
+  SUDO_ASKPASS="$_pre_dir/askpass" sudo -A "$@" || _pre_rc=$?
+  kill "$_pre_holder" 2>/dev/null || true
+  wait "$_pre_holder" 2>/dev/null || true
+  rm -rf -- "$_pre_dir"
+  return "$_pre_rc"
+}
+
+# _sudo_askpass_tool CMD...: preserve cached credentials and NOPASSWD by trying the command
+# non-interactively first. bin/demiarch announces on stderr that it started, so a tool that
+# already ran is never repeated. Only if it did not start, ask for the password.
+_sudo_askpass_tool() {
+  local _cache_dir _cache_rc=0
+  _cache_dir=$(mktemp -d "${TMPDIR:-/tmp}/demiarch-sudo.XXXXXX") || return 1
+  python3 -c '
+import os, secrets, signal, subprocess, sys
+
+marker = sys.argv[1]
+command = sys.argv[2:]  # env VAR=... /path/to/demiarch tool args...
+token = ("demiarch-started-" + secrets.token_hex(16)).encode()
+needle = b"\n" + token + b"\n"
+command.insert(1, "DEMIARCH_SUDO_START_TOKEN=" + token.decode())
+p = subprocess.Popen(["sudo", "-n", *command], stderr=subprocess.PIPE)
+
+def forward(signum, _frame):
+    try:
+        p.send_signal(signum)
+    except OSError:
+        pass
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, forward)
+
+def output(data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(2, view):]
+
+started = False
+buf = b""
+while True:
+    chunk = os.read(p.stderr.fileno(), 65536)
+    if not chunk:
+        break
+    if started:
+        output(chunk)
+        continue
+    buf += chunk
+    index = buf.find(needle)
+    if index >= 0:
+        output(buf[:index])
+        output(buf[index + len(needle):])
+        buf = b""
+        started = True
+
+rc = p.wait()
+if rc < 0:
+    rc = 128 - rc
+if started or rc <= 0 or rc >= 128:
+    output(buf)
+else:
+    # Authentication was not available. Ask before trying sudo again.
+    open(marker, "w").close()
+sys.exit(rc)
+' "$_cache_dir/required" "$@" || _cache_rc=$?
+  if [[ -e $_cache_dir/required ]]; then
+    rm -rf -- "$_cache_dir"
+    _cache_rc=0
+    _sudo_preprompt "$@" || _cache_rc=$?
+  else
+    rm -rf -- "$_cache_dir"
+  fi
+  return "$_cache_rc"
+}
+
 sudo_session_start() {
   [[ $EUID -ne 0 && -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_NO_SUDO:-} ]] || return 0
   command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch $1"
   if _sudo_use_askpass; then
-    sudo -A -v || die "sudo did not accept the password (authentication failed or was cancelled)"
+    sudo -n -v >/dev/null 2>&1 || _sudo_preprompt -v || die "sudo did not accept the password (authentication failed or was cancelled)"
   else
     sudo -v || die "sudo did not accept the password (demiarch $1 asks for it in a terminal; open one and run it there)"
   fi
@@ -150,7 +280,7 @@ sudo_run_tool() {
     command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch $tool"
     # Single sudo -A invocation guarantees at most one askpass prompt even without a TTY
     # when sudoers uses timestamp_type=tty.
-    sudo -A env DEMIARCH_SUDO_SESSION=1 "${keep[@]}" "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
+    _sudo_askpass_tool env DEMIARCH_SUDO_SESSION=1 "${keep[@]}" "$DEMIARCH_ROOT/bin/demiarch" "$tool" "$@" || rc=$?
     return "$rc"
   fi
   sudo_session_start "$tool"
