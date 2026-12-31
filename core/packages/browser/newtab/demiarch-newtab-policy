@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Write or remove the recommended Brave Origin homepage policy.
+
+  demiarch-newtab-policy on|off
+"""
+import os
+import sys
+import tempfile
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] not in ("on", "off"):
+        print("usage: demiarch-newtab-policy on|off", file=sys.stderr)
+        return 2
+    root = os.environ.get("DEMIARCH_DESTDIR", "")
+    if os.geteuid() != 0 and not root:
+        print("demiarch-newtab-policy: run with sudo, through demiarch newtab", file=sys.stderr)
+        return 1
+    # Do not let an elevated caller redirect a root write through its environment,
+    # except in the installer and offline tests that run directly as their own account.
+    if os.geteuid() == 0 and os.environ.get("SUDO_USER"):
+        root = ""
+
+    directory = os.path.join(root or "/", "etc", "brave", "policies", "recommended")
+    dest = os.path.join(directory, "demiarch-newtab.json")
+    content = b'{"HomepageLocation": "http://127.0.0.1:8741/", "HomepageIsNewTabPage": false}\n'
+
+    for path in [
+        os.path.join(root or "/", "etc", "brave"),
+        os.path.join(root or "/", "etc", "brave", "policies"),
+        directory,
+    ]:
+        if os.path.islink(path) or (os.path.exists(path) and not os.path.isdir(path)):
+            raise RuntimeError(f"refusing to use {path}: not a real directory")
+        if not os.path.isdir(path):
+            if argv[0] == "off":
+                return 0
+            os.mkdir(path, 0o755)
+            os.chmod(path, 0o755)
+
+    if os.path.isdir(dest) and not os.path.islink(dest):
+        raise RuntimeError(f"refusing to replace the directory {dest}")
+    if argv[0] == "off":
+        if os.path.lexists(dest):
+            os.unlink(dest)
+        return 0
+
+    if os.path.isfile(dest) and not os.path.islink(dest):
+        with open(dest, "rb") as f:
+            if f.read() == content and os.stat(dest).st_mode & 0o777 == 0o644:
+                return 0
+    fd, tmp = tempfile.mkstemp(prefix=".demiarch-newtab.", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+        os.chmod(tmp, 0o644)
+        if os.geteuid() == 0:
+            os.chown(tmp, 0, 0)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, RuntimeError) as exc:
+        print(f"demiarch-newtab-policy: {exc}", file=sys.stderr)
+        sys.exit(1)

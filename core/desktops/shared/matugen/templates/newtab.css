@@ -1,0 +1,5 @@
+/* Colors for the local new-tab page, written by matugen. Do not edit; it is rewritten. */
+:root {
+  --gradient-start: {{colors.surface_container_lowest.default.hex}}; /* surface_container_lowest */
+  --gradient-end: {{colors.surface_container_highest.default.hex}}; /* surface_container_highest */
+}

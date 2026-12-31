@@ -229,6 +229,38 @@ a `fastfetch` `dA` logo in a gradient of your wallpaper colors, and an
 animated `dA` logo screensaver after five minutes idle (locking stays
 manual).
 
+#### Themed new-tab page
+
+Brave Origin can show a full-screen gradient that follows your wallpaper colors as its
+homepage and on every new tab. demiArch serves this page only on your own computer, at
+`http://127.0.0.1:8741/`. Extensions such as Vimium can run on this local address; they
+cannot run on Brave's built-in new-tab page, and they need an extra permission to run on a
+`file://` page. The page is on by default.
+
+- To turn it off, go to **Settings → Apps** and switch off **Themed new-tab page** in the
+  Brave Origin card, or run `demiarch newtab off`. Turn it back on there or with
+  `demiarch newtab on`. Brave Origin uses recommended defaults, so a homepage you chose
+  yourself in Brave still wins.
+- To use your own homepage, open Brave Origin's settings by entering `brave://settings`
+  in the address bar and search for **homepage**. Enter the address you want. Your choice
+  takes priority over demiArch's recommended homepage.
+- `demiarch newtab status` shows the current state and the last action.
+  `demiarch newtab off --dry-run` shows what would change without changing anything.
+
+The user unit `demiarch-newtab.socket` listens only on `127.0.0.1:8741` and starts
+`demiarch-newtab.service` when the page is requested. The server returns only the page and
+its colors from `~/.local/share/demiarch/newtab/`. matugen writes those colors whenever
+your theme changes; open the page again to see them.
+
+When the page is on, `/etc/brave/policies/recommended/demiarch-newtab.json` sets Brave's
+recommended homepage. Turning it off removes only that file. If Brave's new tabs are set to
+show the homepage and no homepage is set, or the homepage is Brave's new-tab page, Brave
+opens its own new-tab page. If you set your own homepage, new tabs open that page instead.
+See Brave's source:
+[new_tab_shows_options.cc](https://github.com/brave/brave-core/blob/828ac2792efa2fc3e93236674629f5d499be9a7e/browser/new_tab/new_tab_shows_options.cc#L25-L43)
+and
+[new_tab_shows_navigation_throttle.cc](https://github.com/brave/brave-core/blob/828ac2792efa2fc3e93236674629f5d499be9a7e/browser/new_tab/new_tab_shows_navigation_throttle.cc#L39-L54).
+
 ### Safe, snapshot-pinned updates
 
 System packages are pinned to a tested Arch Linux Archive snapshot

@@ -1255,6 +1255,7 @@ Unit=demiarch-browser-color.service
 WantedBy=multi-user.target
 EOF2
 
+  browser_newtab_setup
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
     echo "would set up the Brave policy folders, the starting color and the default browser"
     enable_services demiarch-browser-color.path
@@ -1308,6 +1309,94 @@ EOF2
       desktop_as_user xdg-mime default brave-origin.desktop "$unit" || true
     done
     echo "Brave Origin is the default browser"
+  fi
+}
+
+# browser_newtab_setup: install the themed new-tab page, its socket units and its
+# homepage policy. The account's own choice turns the policy and the units on or off.
+browser_newtab_setup() {
+  local src=$DEMIARCH_ROOT/packages/browser/newtab dest=${DEMIARCH_DESTDIR:-} home state user
+  local helper=$src/newtab.py uid runtime
+  local -a env_args=()
+  [[ -f $helper ]] || return 0
+  user=$(config_user)
+  home=$(config_home "$user")
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would install the themed new-tab page and demiarch-newtab.socket"
+    if [[ -e $home/.local/state/demiarch/newtab-migrated ]]; then return 0; fi
+    if [[ -e $home/.config/systemd/user/matugen-gradient-server.service ||
+          -e $home/.config/systemd/user/matugen-gradient.path ||
+          -e $home/.config/systemd/user/matugen-gradient.service ]]; then
+      echo "would migrate the previous new-tab server to demiarch-newtab.socket"
+    else
+      echo "would enable demiarch-newtab.socket and write the Brave homepage policy"
+    fi
+    return 0
+  fi
+
+  managed_file "$src/index.html" "$dest/usr/share/demiarch/newtab/index.html" 644
+  managed_file "$src/server.py" "$dest/usr/share/demiarch/newtab/server.py" 644
+  managed_file "$src/demiarch-newtab-policy" "$dest/usr/local/sbin/demiarch-newtab-policy" 755
+  managed_file "$src/demiarch-newtab.socket" "$dest/usr/lib/systemd/user/demiarch-newtab.socket" 644
+  managed_file "$src/demiarch-newtab.service" "$dest/usr/lib/systemd/user/demiarch-newtab.service" 644
+
+  env_args=(HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state"
+            DEMIARCH_ROOT="$DEMIARCH_ROOT" DEMIARCH_DESTDIR="$dest"
+            DEMIARCH_NEWTAB_DEFERRED="${DEMIARCH_NEWTAB_DEFERRED:-}")
+  uid=$(id -u "$user" 2>/dev/null || true)
+  runtime=${DEMIARCH_RUN_USER_ROOT:-/run/user}/$uid
+  if [[ $EUID -eq 0 && $user != root ]]; then
+    env_args+=(XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus")
+  fi
+
+  if ! browser_newtab_user "${env_args[@]}" python3 "$helper" setup; then
+    warn "could not set up the themed new-tab page; the next update tries again"
+    return 0
+  fi
+  state=$(browser_newtab_user "${env_args[@]}" python3 "$helper" policy-state) || state=error
+  browser_newtab_policy "$state"
+}
+
+browser_newtab_user() {
+  local user
+  user=$(config_user)
+  if [[ $EUID -eq 0 && $user != root ]]; then
+    runuser -u "$user" -- env "$@"
+  else
+    env "$@"
+  fi
+}
+
+# browser_newtab_policy STATE: the privileged half of install, update and rebuild.
+browser_newtab_policy() {
+  local helper=${DEMIARCH_DESTDIR:-}/usr/local/sbin/demiarch-newtab-policy
+  local policy=${DEMIARCH_DESTDIR:-}/etc/brave/policies/recommended/demiarch-newtab.json
+  case $1 in
+    on)
+      if [[ ! -L $policy && -f $policy ]] &&
+         [[ $(cat "$policy") == '{"HomepageLocation": "http://127.0.0.1:8741/", "HomepageIsNewTabPage": false}' ]]; then
+        return 0
+      fi
+      browser_newtab_root "$helper" on || warn "could not write the Brave homepage policy"
+      ;;
+    off)
+      if [[ -e $policy || -L $policy ]]; then
+        browser_newtab_root "$helper" off || warn "could not remove the Brave homepage policy"
+      fi
+      ;;
+    pending) ;;
+    *) warn "could not read the themed new-tab page setting" ;;
+  esac
+  return 0
+}
+
+browser_newtab_root() {
+  if [[ $EUID -eq 0 ]]; then
+    env SUDO_USER= DEMIARCH_DESTDIR="${DEMIARCH_DESTDIR:-}" "$@"
+  elif [[ -n ${DEMIARCH_DESTDIR:-} ]]; then
+    as_root env DEMIARCH_DESTDIR="${DEMIARCH_DESTDIR:-}" "$@"
+  else
+    as_root "$@"
   fi
 }
 
