@@ -1300,6 +1300,10 @@ while True:
         self.invisible = False
         self.known_cursor = True
         self.cursor_writes = []
+        self.position = [100, 100]
+        self.warps = []
+        self.zoomed = False
+        self.addCleanup(lambda: self.assertEqual(self.cursor_writes, [], "capture wrote cursor invisibility"))
         self.captures = []
         self.outcome = "ok"
         self.hide_failure = None
@@ -1337,8 +1341,14 @@ while True:
         return proc
 
     def query(self, args, timeout=0.35):
-        if args == ["getoption", "cursor:invisible"] and self.known_cursor:
-            return {"option": "cursor:invisible", "bool": self.invisible}
+        if self.known_cursor:
+            if args == ["getoption", "cursor:no_hardware_cursors"]:
+                return {"int": 1}
+            if args == ["monitors"]:
+                return [{"x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1,
+                         "refreshRate": 120, "focused": True, "hardwareCursorsInUse": False}]
+            if args == ["cursorpos"]:
+                return {"x": self.position[0], "y": self.position[1]}
         return None
 
     def trails_reason(self):
@@ -1347,22 +1357,24 @@ while True:
 
     def run_command(self, cmd, **kwargs):
         cmd = list(cmd)
-        if cmd[:2] == ["hyprctl", "eval"]:
-            hide = "invisible = true" in cmd[2]
-            self.cursor_writes.append(hide)
-            if hide and self.hide_failure == "timeout":
-                self.invisible = True
-                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-            if hide and self.hide_failure == "error":
-                raise OSError("hyprctl unavailable")
-            self.invisible = hide
-            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+        if cmd[:1] == ["hyprctl"]:
+            text = " ".join(str(part) for part in cmd)
+            if "invisible" in text:
+                self.cursor_writes.append(text)
+                self.fail("capture must not write cursor invisibility")
+            if "hl.dsp.cursor.move" in text:
+                import re
+                match = re.search(r"x = ([-\d.]+), y = ([-\d.]+)", text)
+                self.assertIsNotNone(match)
+                self.position = [float(match.group(1)), float(match.group(2))]
+                self.warps.append(tuple(self.position))
+                return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
         self.assertIn(cmd[0], ("grim", "wayshot"))
         self.captures.append({
             "cmd": cmd,
             "pause": self.pause.read_text().strip() if self.pause.exists() else None,
             "trails": self.trails_reason(),
-            "invisible": self.invisible,
+            "position": tuple(self.position),
         })
         if self.outcome == "raise":
             raise RuntimeError("capture interrupted")
@@ -1416,40 +1428,62 @@ while True:
                 seen = self.captures[0]
                 self.assertEqual(seen["pause"], str(os.getpid()))
                 self.assertEqual(seen["trails"], "capture")
-                self.assertTrue(seen["invisible"])
+                self.assertEqual(seen["position"], (100, 317))
                 self.assertFalse(self.pause.exists())
-                self.assertFalse(self.invisible)
+                self.assertEqual(self.position, [100, 100])
                 self.wait_trails("idle")
                 self.assertIsNone(proc.poll())
-        self.assertEqual(self.cursor_writes, [True, False] * 3)
+        self.assertEqual(self.warps, [(100, 317), (100, 100)] * 3)
 
-    def test_cursor_hidden_only_when_visible(self):
-        for known, invisible in ((True, True), (False, False), (True, False)):
+    def test_capture_never_reads_or_writes_cursor_invisibility(self):
+        queries = []
+
+        def query(args, timeout=0.35):
+            queries.append(list(args))
+            if args == ["getoption", "cursor:zoom_factor"] and self.zoomed:
+                return {"float": 2.0}
+            return self.query(args, timeout=timeout)
+
+        for known in (True, False):
             for outcome in ("ok", "raise"):
-                with self.subTest(known=known, invisible=invisible, outcome=outcome):
-                    self.known_cursor = known
-                    self.invisible = invisible
-                    self.outcome = outcome
-                    self.cursor_writes.clear()
-                    if outcome == "raise":
-                        with self.assertRaises(RuntimeError):
-                            self.capture()
-                    else:
-                        self.assertTrue(self.capture()[0])
-                    expected = [True, False] if known and not invisible else []
-                    self.assertEqual(self.cursor_writes, expected)
-                    self.assertEqual(self.captures[-1]["invisible"],
-                                     True if known or invisible else False)
-                    self.assertEqual(self.invisible, invisible)
+                for zoomed in (False, True):
+                    with self.subTest(known=known, outcome=outcome, zoomed=zoomed):
+                        self.known_cursor = known
+                        self.outcome = outcome
+                        self.zoomed = zoomed
+                        self.warps.clear()
+                        with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query):
+                            if outcome == "raise":
+                                with self.assertRaises(RuntimeError):
+                                    self.capture()
+                            else:
+                                self.assertTrue(self.capture()[0])
+                        self.assertEqual(self.cursor_writes, [])
+                        self.assertEqual(self.position, [100, 100])
+                        if zoomed:
+                            self.assertEqual(self.warps, [])
+                            self.assertEqual(self.captures[-1]["position"], (100, 100))
+        self.assertFalse(any("invisible" in " ".join(args) for args in queries))
 
-    def test_failed_cursor_hide_restores_cursor_and_capture_continues(self):
-        for failure in ("timeout", "error"):
-            with self.subTest(failure=failure):
-                self.hide_failure = failure
-                self.cursor_writes.clear()
-                self.assertTrue(self.capture()[0])
-                self.assertEqual(self.cursor_writes, [True, False])
-                self.assertFalse(self.invisible)
+    def test_zoomed_capture_does_not_wait_or_move_cursor(self):
+        def query(args, timeout=0.35):
+            if args == ["getoption", "cursor:zoom_factor"]:
+                return {"float": 2.0}
+            return self.query(args, timeout=timeout)
+
+        with self.mock.patch.object(ml, "_hyprctl_json", side_effect=query), \
+                self.mock.patch.object(ml.time, "sleep") as sleep:
+            self.assertTrue(self.capture()[0])
+        sleep.assert_not_called()
+        self.assertEqual(self.warps, [])
+        self.assertEqual(len(self.captures), 1)
+        self.assertEqual(self.cursor_writes, [])
+
+    def test_magic_lamp_source_has_no_cursor_invisibility_writes(self):
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertNotIn("cursor:invisible", source)
+        self.assertNotIn("invisible = ", source)
 
     def test_termination_during_capture_restores_cursor_and_trails(self):
         import signal
@@ -1476,7 +1510,8 @@ while True:
             self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
         finally:
             signal.signal(signal.SIGTERM, original)
-        self.assertFalse(self.invisible)
+        self.assertEqual(self.warps, [(100, 317), (100, 100)])
+        self.assertEqual(self.position, [100, 100])
         self.assertFalse(self.pause.exists())
         self.wait_trails("idle")
 
@@ -1498,17 +1533,17 @@ while True:
         started = time.monotonic()
         self.assertTrue(self.capture()[0])
         elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 0.30 + ml.CAPTURE_CURSOR_TICK_S)
+        self.assertLess(elapsed, 0.30 + ml.CAPTURE_WARP_LIMIT_S)
         self.assertFalse(self.pause.exists())
-        self.assertFalse(self.invisible)
+        self.assertEqual(self.position, [100, 100])
 
-    def test_capture_waits_for_cursor_timer_and_monitor_frames(self):
+    def test_capture_waits_for_monitor_frames(self):
         cases = (
-            ([{"focused": False, "refreshRate": 30}, {"focused": True, "refreshRate": 120}],
+            ([{"focused": False, "refreshRate": 30, "x": 3000}, {"focused": True, "refreshRate": 120}],
              2.0 / 120),
             ([{"focused": True, "refreshRate": 144}], 2.0 / 144),
             (None, 2.0 / 60),
-            ([{"focused": False, "refreshRate": 144}, {"focused": True}], 2.0 / 60),
+            ([{"focused": False, "refreshRate": 144, "x": 3000}, {"focused": True}], 2.0 / 60),
             ([{"focused": True, "refreshRate": 0}], 2.0 / 60),
         )
         for monitors, frame_wait in cases:
@@ -1518,19 +1553,25 @@ while True:
                     now = [100.0]
                     events = []
 
+                    if monitors is not None:
+                        monitors = [
+                            dict({"x": 0, "y": 0, "width": 1920, "height": 1080,
+                                  "scale": 1, "hardwareCursorsInUse": False}, **m)
+                            for m in monitors
+                        ]
+
                     def query(args, timeout=0.35):
                         if args == ["monitors"]:
                             return monitors
                         return self.query(args, timeout=timeout)
 
                     def sleep(seconds):
-                        events.append(("sleep", round(seconds, 6), self.invisible))
+                        events.append(("sleep", round(seconds, 6)))
                         now[0] += seconds
 
                     def command(cmd, **kwargs):
                         if cmd[:2] == ["hyprctl", "eval"]:
-                            hide = "invisible = true" in cmd[2]
-                            events.append(("hide" if hide else "restore",))
+                            events.append(("restore",) if ("capture",) in events else ("warp",))
                         else:
                             events.append(("capture",))
                         return self.run_command(cmd, **kwargs)
@@ -1544,17 +1585,15 @@ while True:
                                 self.capture()
                         else:
                             self.assertTrue(self.capture()[0])
-                    self.assertEqual(events, [
-                        ("hide",),
-                        ("sleep", ml.CAPTURE_CURSOR_TICK_S, True),
-                        ("sleep", round(frame_wait, 6), True),
+                    expected = [("capture",)] if monitors is None else [
+                        ("warp",),
+                        ("sleep", round(frame_wait, 6)),
                         ("capture",),
                         ("restore",),
-                    ])
-                    self.assertFalse(self.invisible)
+                    ]
+                    self.assertEqual(events, expected)
                     for flag in ("-c", "--cursor", "-cursor"):
                         self.assertNotIn(flag, self.captures[-1]["cmd"])
-        self.assertGreater(ml.CAPTURE_CURSOR_TICK_S, 0.5)
 
     def test_termination_while_waiting_for_cursor_restores_it(self):
         import signal
@@ -1573,8 +1612,7 @@ while True:
             signal.signal(signal.SIGTERM, original)
         self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
         self.assertEqual(self.captures, [])
-        self.assertEqual(self.cursor_writes, [True, False])
-        self.assertFalse(self.invisible)
+        self.assertEqual(self.warps, [(100, 317), (100, 100)])
 
     def cursor_path_capture(self, mode, monitors, outcome="ok", cursor=None, warp_failure=None):
         self.outcome = outcome
@@ -1607,8 +1645,8 @@ while True:
                     if warp_failure and len([e for e in events if e[0] == "warp"]) == 1:
                         raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
                     return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
-                hide = "invisible = true" in cmd[2]
-                events.append(("hide" if hide else "show",))
+                events.append(("invisible", cmd))
+                return self.run_command(cmd, **kwargs)
             else:
                 events.append(("capture", position[0], position[1]))
             return self.run_command(cmd, **kwargs)
@@ -1660,9 +1698,8 @@ while True:
         for monitors in (None, []):
             with self.subTest(monitors=monitors):
                 actions, _ = self.cursor_path_capture(2, monitors)
-                self.assertIn(("hide",), actions)
-                self.assertEqual(actions[-1], ("show",))
-                self.assertFalse(any(a[0] == "warp" for a in actions))
+                self.assertEqual(actions, [("capture", 100, 100)])
+                self.assertEqual(self.cursor_writes, [])
 
     def test_software_cursor_warps_out_and_back_on_success_and_error(self):
         monitor = self.cursor_monitor(hardwareCursorsInUse=False)
@@ -1684,7 +1721,7 @@ while True:
             1, [self.cursor_monitor(hardwareCursorsInUse=False)], cursor=[1500, 900])
         self.assertEqual(actions, [("capture", 1500, 900)])
 
-    def test_warp_uses_another_monitor_or_hiding_when_no_room(self):
+    def test_warp_uses_another_monitor_or_captures_directly_when_no_room(self):
         tiny = self.cursor_monitor(width=320, height=240, hardwareCursorsInUse=False)
         second = self.cursor_monitor(x=320, focused=False, hardwareCursorsInUse=False)
         actions, _ = self.cursor_path_capture(1, [tiny, second])
@@ -1693,17 +1730,14 @@ while True:
         self.assertEqual(actions[-1], ("warp", 100, 100))
 
         actions, _ = self.cursor_path_capture(1, [tiny])
-        self.assertEqual(actions[0], ("hide",))
-        self.assertIn(("capture", 100, 100), actions)
-        self.assertEqual(actions[-1], ("show",))
-        self.assertFalse(any(a[0] == "warp" for a in actions))
+        self.assertEqual(actions, [("capture", 100, 100)])
+        self.assertEqual(self.cursor_writes, [])
 
         actions, _ = self.cursor_path_capture(
             1, [self.cursor_monitor(hardwareCursorsInUse=False)], warp_failure=True)
-        self.assertEqual([a[0] for a in actions],
-                         ["warp", "warp", "hide", "sleep", "sleep", "capture", "show"])
+        self.assertEqual([a[0] for a in actions], ["warp", "warp", "capture"])
         self.assertEqual(actions[1], ("warp", 100, 100))
-        self.assertFalse(self.invisible)
+        self.assertEqual(self.cursor_writes, [])
 
     def test_termination_while_cursor_is_warped_restores_position(self):
         import signal
@@ -1718,7 +1752,6 @@ while True:
             monitor = self.cursor_monitor(hardwareCursorsInUse=False)
             queries = {
                 "cursor:no_hardware_cursors": {"int": 1},
-                "cursor:invisible": {"bool": False},
                 "cursor:zoom_factor": {"float": 1.0},
             }
             def query(args, timeout=0.35):
@@ -1805,7 +1838,7 @@ while True:
             ("warp", 100, 100),
         ])
 
-    def test_unconfirmed_warp_hits_cap_and_falls_back_to_hiding(self):
+    def test_unconfirmed_warp_hits_cap_captures_and_warps_back(self):
         for outcome in ("ok", "raise"):
             with self.subTest(outcome=outcome):
                 self.cursor_writes.clear()
@@ -1834,11 +1867,12 @@ while True:
                 with self.mock.patch.object(ml, "_wait_for_capture_warp", side_effect=wait):
                     actions, _ = self.cursor_path_capture(
                         1, [self.cursor_monitor(hardwareCursorsInUse=False)], outcome=outcome)
-                kinds = [a[0] for a in actions]
-                self.assertEqual(kinds[:3], ["warp", "warp", "hide"])
-                self.assertIn(("capture", 100, 100), actions)
-                self.assertEqual(kinds[-1], "show")
-                self.assertEqual(self.cursor_writes, [True, False])
+                self.assertEqual(actions, [
+                    ("warp", 100, 317),
+                    ("capture", 100, 317),
+                    ("warp", 100, 100),
+                ])
+                self.assertEqual(self.cursor_writes, [])
                 self.assertTrue(polls)
                 self.assertTrue(all(0 < p <= 0.1 for p in polls))
 
