@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# title: Themed New Tab
+# summary: Turn the themed Brave Origin new-tab page on or off
+# order: 48
+# menu: no
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch newtab                  show whether the themed page is on (same as status)
+#   demiarch newtab status [--json]  show the setting, the socket, the server and the last action
+#   demiarch newtab on [--dry-run]   start the local page and use it as Brave Origin's homepage
+#   demiarch newtab off [--dry-run]  stop the local page and return Brave Origin to its own homepage
+#   demiarch newtab toggle [--dry-run]
+#
+# The same switch is in Settings -> Apps, in the Brave Origin card. Changing it asks for your
+# password through sudo, because Brave Origin reads its homepage default from
+# /etc/brave/policies/recommended/demiarch-newtab.json. Updates keep your choice.
+# The setting is ~/.config/demiarch/newtab.json; the last action is
+# ~/.local/state/demiarch/newtab.log.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+DEMIARCH_ROOT=${DEMIARCH_ROOT:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}
+export DEMIARCH_ROOT
+case ${1:-} in
+  -h|--help|help) awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; exit 0 ;;
+  setup|migrate|policy-state) echo "demiarch newtab: unknown command $1" >&2; exit 2 ;;
+esac
+exec python3 "$DEMIARCH_ROOT/packages/browser/newtab/newtab.py" "$@"

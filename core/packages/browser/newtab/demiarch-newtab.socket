@@ -1,0 +1,10 @@
+[Unit]
+Description=Loopback socket for the demiArch new-tab page
+
+[Socket]
+ListenStream=127.0.0.1:8741
+Accept=no
+Service=demiarch-newtab.service
+
+[Install]
+WantedBy=sockets.target

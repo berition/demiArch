@@ -173,6 +173,7 @@ standalone=(
   test-mcp-desktop-mode-700
   test-mcp-docs-705
   test-date-time-663
+  test-brave-newtab
   test-wallpaper-574
   test-wallpaper-611
   test-live-latest-release-646

@@ -847,6 +847,13 @@ class AppsSettings:
         dg.style(desc, "demiarch-empty")
         card.pack_start(desc, False, False, 0)
 
+        if app_id == "brave-origin" and state == "installed":
+            spec = importlib.util.spec_from_file_location(
+                "demiarch_newtab_settings", os.path.join(HERE, "newtab_settings.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.build_row(self, card)
+
         self.rows[app_id] = {
             "state": state,
             "control": control,
