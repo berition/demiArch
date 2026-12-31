@@ -1253,5 +1253,288 @@ class TestWiringAndDocs(unittest.TestCase):
         self.assertIn("magic-lamp.md", readme)
 
 
+class TestCaptureWithoutCursor(unittest.TestCase):
+    FAKE_DAEMON = r"""
+import fcntl, json, os, signal, sys
+runtime = os.environ["XDG_RUNTIME_DIR"]
+lock = open(os.path.join(runtime, "demiarch-cursor-trails.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+lock.write(str(os.getpid()))
+lock.flush()
+
+def publish(*_args):
+    reason = "capture" if os.path.exists(os.path.join(
+        runtime, "demiarch-cursor-trails.capture-pause")) else "idle"
+    tmp = os.path.join(runtime, "status.tmp")
+    with open(tmp, "w") as fh:
+        json.dump({"reason": reason, "pid": os.getpid()}, fh)
+    os.replace(tmp, os.path.join(runtime, "demiarch-cursor-trails.json"))
+
+if sys.argv[1] == "normal":
+    signal.signal(signal.SIGRTMIN, publish)
+elif sys.argv[1] == "silent":
+    signal.signal(signal.SIGRTMIN, lambda *_args: None)
+publish()
+print("ready", flush=True)
+while True:
+    signal.pause()
+"""
+
+    def setUp(self):
+        import contextlib
+        from unittest import mock
+        from pathlib import Path
+        self.mock = mock
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.base = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.runtime = self.base / "runtime"
+        self.runtime.mkdir()
+        self.pause = self.runtime / "demiarch-cursor-trails.capture-pause"
+        self.out = self.base / "frame.png"
+        self.stack.enter_context(mock.patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "XDG_STATE_HOME": str(self.base / "state"),
+            "WAYLAND_DISPLAY": "wayland-test",
+        }))
+        self.invisible = False
+        self.known_cursor = True
+        self.cursor_writes = []
+        self.captures = []
+        self.outcome = "ok"
+        self.hide_failure = None
+        self.daemons = []
+        which = lambda name, *a, **kw: "/usr/bin/" + name if name in (
+            "grim", "wayshot", "hyprctl") else None
+        self.stack.enter_context(mock.patch.object(ml.shutil, "which", side_effect=which))
+        self.stack.enter_context(mock.patch.object(ml, "_capture_bounds", return_value=None))
+        self.stack.enter_context(mock.patch.object(
+            ml, "_hyprctl_json", side_effect=self.query))
+        self.stack.enter_context(mock.patch.object(ml.subprocess, "run", side_effect=self.run_command))
+
+    def stop_process(self, proc):
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+        if proc.stdout:
+            proc.stdout.close()
+
+    def start_daemon(self, mode="normal"):
+        import subprocess as sp
+        script = self.base / "cursor_trails_daemon.py"
+        script.write_text(self.FAKE_DAEMON)
+        proc = sp.Popen([sys.executable, "-B", str(script), mode],
+                        env=dict(os.environ), stdout=sp.PIPE, text=True)
+        self.stack.callback(self.stop_process, proc)
+        import select
+        ready, _, _ = select.select([proc.stdout], [], [], 3)
+        self.assertTrue(ready, "fake cursor trails daemon did not start")
+        self.assertEqual(proc.stdout.readline().strip(), "ready")
+        return proc
+
+    def query(self, args, timeout=0.35):
+        if args == ["getoption", "cursor:invisible"] and self.known_cursor:
+            return {"option": "cursor:invisible", "bool": self.invisible}
+        return None
+
+    def trails_reason(self):
+        path = self.runtime / "demiarch-cursor-trails.json"
+        return json.loads(path.read_text())["reason"] if path.exists() else None
+
+    def run_command(self, cmd, **kwargs):
+        cmd = list(cmd)
+        if cmd[:2] == ["hyprctl", "eval"]:
+            hide = "invisible = true" in cmd[2]
+            self.cursor_writes.append(hide)
+            if hide and self.hide_failure == "timeout":
+                self.invisible = True
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            if hide and self.hide_failure == "error":
+                raise OSError("hyprctl unavailable")
+            self.invisible = hide
+            return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+        self.assertIn(cmd[0], ("grim", "wayshot"))
+        self.captures.append({
+            "cmd": cmd,
+            "pause": self.pause.read_text().strip() if self.pause.exists() else None,
+            "trails": self.trails_reason(),
+            "invisible": self.invisible,
+        })
+        if self.outcome == "raise":
+            raise RuntimeError("capture interrupted")
+        if self.outcome == "timeout":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        if self.outcome == "terminate":
+            import signal
+            os.kill(os.getpid(), signal.SIGTERM)
+        if self.outcome == "old-grim" and "-l" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "grim: invalid option -- 'l'")
+        with open(cmd[-1], "wb") as fh:
+            fh.write(b"PNGDATA")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def capture(self, backend="grim"):
+        return ml._capture_window_frame(
+            "0xa", ml.Rect(10, 20, 300, 200), output_path=str(self.out), backend=backend)
+
+    def wait_trails(self, reason):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if self.trails_reason() == reason:
+                return
+            time.sleep(0.005)
+        self.fail(f"cursor trails did not become {reason}: {self.trails_reason()}")
+
+    def test_capture_commands_never_include_cursor(self):
+        for outcome, backend in (("ok", "grim"), ("old-grim", "grim"), ("ok", "wayshot")):
+            with self.subTest(outcome=outcome, backend=backend):
+                self.captures.clear()
+                self.outcome = outcome
+                self.assertTrue(self.capture(backend)[0])
+                self.assertEqual(len(self.captures), 2 if outcome == "old-grim" else 1)
+                for item in self.captures:
+                    self.assertNotIn("-c", item["cmd"])
+                    self.assertNotIn("--cursor", item["cmd"])
+                    self.assertNotIn("-cursor", item["cmd"])
+
+    def test_trails_and_cursor_are_hidden_during_capture_and_restored(self):
+        proc = self.start_daemon()
+        for outcome in ("ok", "raise", "timeout"):
+            with self.subTest(outcome=outcome):
+                self.captures.clear()
+                self.outcome = outcome
+                if outcome == "raise":
+                    with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                        self.capture()
+                else:
+                    self.assertEqual(self.capture()[0], outcome == "ok")
+                self.assertEqual(len(self.captures), 1)
+                seen = self.captures[0]
+                self.assertEqual(seen["pause"], str(os.getpid()))
+                self.assertEqual(seen["trails"], "capture")
+                self.assertTrue(seen["invisible"])
+                self.assertFalse(self.pause.exists())
+                self.assertFalse(self.invisible)
+                self.wait_trails("idle")
+                self.assertIsNone(proc.poll())
+        self.assertEqual(self.cursor_writes, [True, False] * 3)
+
+    def test_cursor_hidden_only_when_visible(self):
+        for known, invisible in ((True, True), (False, False), (True, False)):
+            for outcome in ("ok", "raise"):
+                with self.subTest(known=known, invisible=invisible, outcome=outcome):
+                    self.known_cursor = known
+                    self.invisible = invisible
+                    self.outcome = outcome
+                    self.cursor_writes.clear()
+                    if outcome == "raise":
+                        with self.assertRaises(RuntimeError):
+                            self.capture()
+                    else:
+                        self.assertTrue(self.capture()[0])
+                    expected = [True, False] if known and not invisible else []
+                    self.assertEqual(self.cursor_writes, expected)
+                    self.assertEqual(self.captures[-1]["invisible"],
+                                     True if known or invisible else False)
+                    self.assertEqual(self.invisible, invisible)
+
+    def test_failed_cursor_hide_restores_cursor_and_capture_continues(self):
+        for failure in ("timeout", "error"):
+            with self.subTest(failure=failure):
+                self.hide_failure = failure
+                self.cursor_writes.clear()
+                self.assertTrue(self.capture()[0])
+                self.assertEqual(self.cursor_writes, [True, False])
+                self.assertFalse(self.invisible)
+
+    def test_termination_during_capture_restores_cursor_and_trails(self):
+        import signal
+        self.start_daemon()
+        original = signal.getsignal(signal.SIGTERM)
+        # Use the default disposition, as the standalone capture command does.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        guard = []
+        try:
+            self.outcome = "terminate"
+
+            def command(cmd, **kwargs):
+                if cmd[0] == "grim":
+                    # Never send a terminating signal unless the capture handler is active.
+                    guard.append(signal.getsignal(signal.SIGTERM) not in (
+                        signal.SIG_DFL, signal.SIG_IGN))
+                    self.assertTrue(guard[-1])
+                return self.run_command(cmd, **kwargs)
+
+            with self.mock.patch.object(ml.subprocess, "run", side_effect=command):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.capture()
+            self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertFalse(self.invisible)
+        self.assertFalse(self.pause.exists())
+        self.wait_trails("idle")
+
+    def test_missing_or_old_daemon_does_not_wait_or_receive_signal(self):
+        with self.mock.patch.object(ml.time, "sleep") as sleep:
+            self.known_cursor = False
+            self.assertTrue(self.capture()[0])
+            sleep.assert_not_called()
+        self.assertFalse(self.pause.exists())
+        proc = self.start_daemon("old")
+        with self.mock.patch.object(ml, "_signal_trails_daemon") as send:
+            self.assertTrue(self.capture()[0])
+            send.assert_not_called()
+        self.assertIsNone(proc.poll())
+        self.assertFalse(self.pause.exists())
+
+    def test_unresponsive_daemon_has_bounded_wait(self):
+        self.start_daemon("silent")
+        started = time.monotonic()
+        self.assertTrue(self.capture()[0])
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.30)
+        self.assertFalse(self.pause.exists())
+        self.assertFalse(self.invisible)
+
+    def test_overlay_input_region_stays_empty(self):
+        import ast
+        import types
+        with open(MAGIC_LAMP_PATH, encoding="utf-8") as fh:
+            src = fh.read()
+        tree = ast.parse(src)
+        overlay = next(n for n in tree.body
+                       if isinstance(n, ast.FunctionDef) and n.name == "_play_gtk_overlay")
+        helper = next(n for n in ast.walk(overlay)
+                      if isinstance(n, ast.FunctionDef) and n.name == "apply_click_through")
+
+        class Region:
+            def __init__(self, *args):
+                self.empty = not args
+
+        env = {"cairo": types.SimpleNamespace(Region=Region)}
+        module = ast.fix_missing_locations(ast.Module(body=[helper], type_ignores=[]))
+        exec(compile(module, MAGIC_LAMP_PATH, "exec"), env)
+        widget = self.mock.Mock()
+        env["apply_click_through"](widget)
+        env["apply_click_through"](widget, object())
+        self.assertEqual(widget.input_shape_combine_region.call_count, 2)
+        for call in widget.input_shape_combine_region.call_args_list:
+            self.assertTrue(call.args[0].empty)
+
+        for event in ("realize", "size-allocate"):
+            self.assertIn(f'win.connect("{event}", apply_click_through)', src)
+        self.assertIn("apply_click_through(win)", src)
+        assignments = [n for n in ast.walk(overlay)
+                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                       and n.func.attr in ("input_shape_combine_region", "set_input_region")]
+        self.assertEqual(len(assignments), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

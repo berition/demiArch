@@ -28,6 +28,7 @@ CLI:
   magic-lamp.py clear-cache [--address ADDR]
 """
 
+import contextlib
 import argparse
 import copy
 import datetime
@@ -1154,6 +1155,239 @@ def overlay_window_lost(direction, state, *, initial_rect=None, tolerance=2.0):
     return False
 
 
+# ── Keep the pointer and cursor trails out of captured frames ─────────────────────────────
+# grim copies the monitor's last rendered frame. With software cursors that frame contains the
+# pointer, and the cursor-trails overlay is a layer above the windows, so both can end up in
+# the lamp's texture and be drawn (and warped) with the window. Hide both while grim runs.
+
+TRAILS_PAUSE_SIGNAL = getattr(signal, "SIGRTMIN", None)
+CAPTURE_SETTLE_S = 0.04
+CAPTURE_PREPARE_S = 0.18
+
+
+def trails_capture_pause_path():
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and os.path.isabs(runtime):
+        return os.path.join(runtime, "demiarch-cursor-trails.capture-pause")
+    return None
+
+
+def _trails_daemon_pid():
+    """PID of the running cursor-trails daemon that supports capture pauses, or None."""
+    path = trails_capture_pause_path()
+    if not path or TRAILS_PAUSE_SIGNAL is None:
+        return None
+    lock = os.path.join(os.path.dirname(path), "demiarch-cursor-trails.lock")
+    try:
+        import fcntl
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None  # nobody holds the lock: not running
+        except BlockingIOError:
+            pass
+        pid = int(os.read(fd, 32).decode("ascii").strip())
+    except (OSError, ValueError, UnicodeError):
+        return None
+    finally:
+        os.close(fd)
+    if pid <= 1:
+        return None
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            args = fh.read().split(b"\0")
+        names = [os.path.basename(a) for a in args]
+        daemon = b"cursor_trails_daemon.py" in names or any(
+            name == b"cursor_trails.py" and args[i + 1:i + 2] == [b"daemon"]
+            for i, name in enumerate(names))
+        if not daemon:
+            return None
+        # An unhandled real-time signal terminates the process. Older or starting daemons
+        # must not receive it.
+        with open(f"/proc/{pid}/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("SigCgt:"):
+                    caught = int(line.split()[1], 16)
+                    return pid if caught & (1 << (int(TRAILS_PAUSE_SIGNAL) - 1)) else None
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return None
+
+
+def _trails_daemon_reason():
+    path = trails_capture_pause_path()
+    if not path:
+        return None
+    try:
+        with open(os.path.join(os.path.dirname(path), "demiarch-cursor-trails.json"),
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data.get("reason") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _signal_trails_daemon(pid):
+    if TRAILS_PAUSE_SIGNAL is None or not pid:
+        return
+    try:
+        os.kill(pid, TRAILS_PAUSE_SIGNAL)
+    except OSError:
+        pass
+
+
+def pause_trails_for_capture():
+    """Ask the cursor-trails daemon to hide its overlay. Returns the daemon PID when asked."""
+    path = trails_capture_pause_path()
+    pid = _trails_daemon_pid()
+    if not path or not pid:
+        return None
+    directory = os.path.dirname(path)
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".demiarch-capture-", dir=directory)
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(f"{os.getpid()}\n")
+        os.replace(tmp, path)
+        tmp = None
+    except OSError:
+        return None
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    _signal_trails_daemon(pid)
+    return pid
+
+
+def resume_trails_after_capture(pid):
+    path = trails_capture_pause_path()
+    removed = False
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                owner = fh.read(32).strip()
+            if owner == str(os.getpid()):
+                os.unlink(path)
+                removed = True
+        except (OSError, UnicodeError):
+            pass
+    if pid or removed:
+        _signal_trails_daemon(pid or _trails_daemon_pid())
+
+
+def _cursor_invisible_option(timeout=0.06):
+    data = _hyprctl_json(["getoption", "cursor:invisible"], timeout=timeout)
+    if isinstance(data, dict):
+        for key in ("bool", "int"):
+            if key in data:
+                return bool(data[key])
+    return None
+
+
+def _set_cursor_invisible(value, timeout=0.1):
+    flag = "true" if value else "false"
+    try:
+        res = subprocess.run(
+            ["hyprctl", "eval", f"hl.config({{ cursor = {{ invisible = {flag} }} }})"],
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+        return res.returncode == 0 and (res.stdout or "").strip() in ("ok", "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def hide_cursor_for_capture(state, deadline):
+    """Hide the pointer for the capture. Records in state whether it must be restored."""
+    if not shutil.which("hyprctl"):
+        return False
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.005:
+        return False
+    if _cursor_invisible_option(timeout=min(0.06, remaining)) is not False:
+        return False  # already hidden, or unknown: leave it alone
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.005:
+        return False
+    # A timed-out or interrupted request may still have reached the compositor.
+    state["cursor"] = True
+    return _set_cursor_invisible(True, timeout=min(0.08, remaining))
+
+
+def restore_cursor_after_capture(hidden):
+    if hidden and not _set_cursor_invisible(False, timeout=0.1):
+        log_diagnostic("info", "could not restore the cursor after capture; retrying")
+        if not _set_cursor_invisible(False, timeout=0.1):
+            log_diagnostic("error", "could not restore the cursor after capture")
+
+
+@contextlib.contextmanager
+def capture_without_cursor():
+    """Pause cursor trails and hide the pointer while a frame is captured."""
+    started = time.monotonic()
+    deadline = started + CAPTURE_PREPARE_S - CAPTURE_SETTLE_S
+    state = {"cursor": False}
+    trails_pid = None
+    previous = {}
+    cleaning = False
+
+    def terminate(signum, _frame):
+        nonlocal cleaning
+        if not cleaning:
+            cleaning = True
+            raise SystemExit(128 + signum)
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            # minimize.sh uses timeout, which sends SIGTERM. Run cleanup before exiting.
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) == signal.SIG_DFL:
+                    previous[sig] = signal.signal(sig, terminate)
+        try:
+            trails_pid = pause_trails_for_capture()
+        except Exception as exc:
+            log_diagnostic("info", f"could not pause cursor trails for capture: {exc}")
+        hidden = False
+        try:
+            hidden = hide_cursor_for_capture(state, deadline)
+        except Exception as exc:
+            log_diagnostic("info", f"could not hide the cursor for capture: {exc}")
+        try:
+            trails_hidden = False
+            if trails_pid:
+                while True:
+                    if _trails_daemon_reason() == "capture":
+                        trails_hidden = True
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.005, remaining))
+            if hidden or trails_hidden:
+                # One shared wait for the compositor to present the hidden cursor and trails.
+                time.sleep(CAPTURE_SETTLE_S)
+        except Exception as exc:
+            log_diagnostic("info", f"could not wait for cursor trails: {exc}")
+        yield
+    finally:
+        cleaning = True
+        try:
+            try:
+                restore_cursor_after_capture(state["cursor"])
+            except Exception as exc:
+                log_diagnostic("info", f"could not restore the cursor after capture: {exc}")
+            try:
+                resume_trails_after_capture(trails_pid)
+            except Exception as exc:
+                log_diagnostic("info", f"could not resume cursor trails after capture: {exc}")
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
 def capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, backend=None):
     """Capture a window's region to a PNG file. Returns (ok, path_or_none, method_or_reason)."""
     ok, path, reason = _capture_window_frame(
@@ -1208,28 +1442,29 @@ def _capture_window_frame(address, rect, *, output_path=None, timeout_ms=1000, b
             pass
 
     try:
-        for idx, cmd in enumerate(commands):
-            remaining = deadline - time.monotonic()
-            if idx > 0 and remaining <= 0.01:
+        with capture_without_cursor():
+            for idx, cmd in enumerate(commands):
+                remaining = deadline - time.monotonic()
+                if idx > 0 and remaining <= 0.01:
+                    drop_tmp()
+                    return False, None, f"capture_timeout:{tool}"
+                res = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s if idx == 0 else max(0.01, remaining),
+                    check=False,
+                )
+                if res.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+                    os.replace(tmp, dest)
+                    return True, dest, tool
                 drop_tmp()
-                return False, None, f"capture_timeout:{tool}"
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s if idx == 0 else max(0.01, remaining),
-                check=False,
-            )
-            if res.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
-                os.replace(tmp, dest)
-                return True, dest, tool
-            drop_tmp()
-            if idx + 1 < len(commands) and _grim_rejected_compression_flag(res):
-                log_diagnostic("info", "grim rejected -l 0; retrying capture without it")
-                continue
-            detail = " ".join((res.stderr or "").split())[:200]
-            return False, None, f"capture_failed:{tool}" + (f":{detail}" if detail else "")
-        return False, None, f"capture_failed:{tool}"
+                if idx + 1 < len(commands) and _grim_rejected_compression_flag(res):
+                    log_diagnostic("info", "grim rejected -l 0; retrying capture without it")
+                    continue
+                detail = " ".join((res.stderr or "").split())[:200]
+                return False, None, f"capture_failed:{tool}" + (f":{detail}" if detail else "")
+            return False, None, f"capture_failed:{tool}"
     except subprocess.TimeoutExpired:
         drop_tmp()
         return False, None, f"capture_timeout:{tool}:{int(timeout_ms)}ms"
