@@ -847,12 +847,14 @@ brave_is_the_browser() {
   grep -q 'browser/extensions.json' "$repo/lib/desktop.sh" || return 1
   # Nothing in the browser setup leans on sudo rules.
   # Comment lines (such as the sudo timestamp note in lib/common.sh) and the two
-  # installer wheel sudoers lines in lib/install-system.sh are not browser sudo rules.
+  # installer wheel sudoers lines in lib/install-system.sh are not browser sudo rules, and
+  # neither is the new tab helper reading sudo's error text to explain a refusal.
   local sudo_matches
   sudo_matches=$(grep -RnsE 'NOPASSWD|sudoers' "$repo/lib" "$repo/packages" "$repo/desktops" \
     | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' \
     | grep -vE "^.*/lib/install-system\.sh:[0-9]+:echo '%wheel ALL=\(ALL:ALL\) ALL' > /etc/sudoers\.d/10-wheel$" \
     | grep -vE "^.*/lib/install-system\.sh:[0-9]+:chmod 440 /etc/sudoers\.d/10-wheel$" \
+    | grep -vE '^.*/packages/browser/newtab/newtab\.py:[0-9]+:[[:space:]]+or "sudoers" in line or "may not run sudo" in line for line in detail\)$' \
     || true)
   [[ -z $sudo_matches ]] || return 1
   ! grep -q '^[^#]*sudo' "$repo/desktops/shared/hypr/wallpaper.sh"
