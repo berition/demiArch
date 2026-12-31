@@ -636,7 +636,12 @@ class ChatWindow:
         from gi.repository import GLib, Gtk
         self.Gtk, self.GLib, self.dg = Gtk, GLib, dg
         self.connection = connection or Connection()
-        self.win = dg.SettingsWindow("Local AI assistant", 720, 640, subtitle="Runs on this computer")
+        self.win = dg.CornerPanelWindow(
+            "Local AI assistant", width=560, height=600, subtitle="Runs on this computer",
+            anchor="bottom-center", app_id="assistant", show_header=True, close_on_leave=True)
+        self._protected_op = None
+        self._panel_dialogs = set()
+        self._activation_source = None
         self.history = []
         self.port = None
         self.model = None
@@ -703,6 +708,7 @@ class ChatWindow:
         self.notice.hide()
         self.set_busy(True)
         self.win.connect("destroy", lambda *_: self.close())
+        self.win.connect("map-event", self._panel_mapped)
 
     def label(self, text):
         label = self.Gtk.Label(label=text, xalign=0)
@@ -781,11 +787,83 @@ class ChatWindow:
         if display is not None:
             display.flush()
 
-    def run(self, work, done):
+    def sync_panel_hold(self):
+        if self.closed:
+            return
+        pending = any(
+            not p.undo and p.state in ("pending", "running")
+            for _card, p, _buttons, _status in self.cards)
+        streaming = self._protected_op is not None and self._protected_op is self.op
+        dialog = self.bugreport_dialog
+        dialog_open = dialog is not None and not dialog.closed
+        # Like other tray panels, dismissing gestures during a hold are ignored.
+        # The panel stays open afterwards until the user leaves or clicks outside again.
+        hold = bool(pending or streaming or dialog_open or self._panel_dialogs)
+        if hold != self.win.hold_open:
+            self.win.set_hold_open(hold)
+
+    def _panel_mapped(self, *_):
+        self.activate_panel()
+        return False
+
+    def activate_panel(self):
+        if self.closed:
+            return
+        self.win.present()
+        self.win.set_focus(self.entry)
+        if self._activation_source is not None:
+            self.GLib.source_remove(self._activation_source)
+            self._activation_source = None
+        attempts = [0]
+
+        def activate():
+            if self.closed:
+                self._activation_source = None
+                return False
+            attempts[0] += 1
+            placer = getattr(self.win, "_placer", None)
+            if placer is not None and getattr(placer, "_hidden_for_placement", False):
+                if attempts[0] < 20:
+                    return True
+            if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                self._activation_source = None
+                return False
+            clients = self.dg.hyprctl_json(["clients"])
+            client = next((c for c in clients if isinstance(c, dict)
+                           and c.get("pid") == os.getpid()
+                           and c.get("class") == self.win.window_class
+                           and c.get("mapped", True)), None) if isinstance(clients, list) else None
+            try:
+                address = str(client["address"]) if client else ""
+                at, size = client["at"], client["size"]
+                x = int(round(float(at[0]) + float(size[0]) / 2))
+                y = int(round(float(at[1]) + float(size[1]) / 2))
+            except (KeyError, TypeError, ValueError, IndexError):
+                address = ""
+            if not re.fullmatch(r"(?:0x)?[0-9a-fA-F]+", address):
+                if attempts[0] < 20:
+                    return True
+                self._activation_source = None
+                return False
+            self.dg.hyprctl_dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
+            moved = self.dg.hyprctl_dispatch(f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
+            if moved:
+                # The cursor is now inside, even if the compositor sends no enter event.
+                self.win._pointer_inside = True
+                self.win._pointer_entered = True
+            self._activation_source = None
+            return False
+
+        self._activation_source = self.GLib.timeout_add(50, activate)
+
+    def run(self, work, done, hold=False):
         op = Operation()
         self.op = op
         generation = self.generation
+        if hold:
+            self._protected_op = op
         self.set_busy(True)
+        self.sync_panel_hold()
 
         def worker():
             result, error = None, None
@@ -801,7 +879,12 @@ class ChatWindow:
 
             def finish():
                 self.op = None
-                done(result, error)
+                try:
+                    done(result, error)
+                finally:
+                    if self._protected_op is op:
+                        self._protected_op = None
+                    self.sync_panel_hold()
             self.post(generation, finish)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -920,6 +1003,14 @@ class ChatWindow:
         scroll.add(label)
         dialog.get_content_area().pack_start(scroll, True, True, 0)
         dialog.connect("response", lambda d, _r: d.destroy())
+        self._panel_dialogs.add(dialog)
+
+        def closed_dialog(*_):
+            self._panel_dialogs.discard(dialog)
+            self.sync_panel_hold()
+
+        dialog.connect("destroy", closed_dialog)
+        self.sync_panel_hold()
         dialog.show_all()
         return True
 
@@ -1073,7 +1164,7 @@ class ChatWindow:
             self.follow_end()
             self.refresh_ui()
 
-        self.run(work, done)
+        self.run(work, done, hold=True)
 
     def remove_card_buttons(self, entry):
         for button in entry[2]:
@@ -1121,6 +1212,7 @@ class ChatWindow:
         cancel.connect("clicked", lambda *_: self.cancel_proposal(proposal))
         box.pack_start(card, False, False, 0)
         card.show_all()
+        self.sync_panel_hold()
         return card
 
     def card_for(self, proposal):
@@ -1137,6 +1229,7 @@ class ChatWindow:
             self.remove_card_buttons(entry)
             entry[3].set_text("Cancelled. Nothing was done.")
         self.history.append({"role": "assistant", "content": "The user cancelled the proposed action."})
+        self.sync_panel_hold()
         self.refresh_ui()
         return True
 
@@ -1198,7 +1291,7 @@ class ChatWindow:
             message, undo = result
             finish(message, undo)
 
-        self.run(work, done)
+        self.run(work, done, hold=True)
         self.refresh_ui()
         return True
 
@@ -1239,6 +1332,7 @@ class ChatWindow:
             self.messages.pack_start(entry[0], False, False, 0)
         self.messages.show_all()
         self.entry.set_text("")
+        self.sync_panel_hold()
 
     def bugreport_operation(self):
         return Operation()
@@ -1264,12 +1358,22 @@ class ChatWindow:
         module = load("demiarch_assistant_bugreport", "assistant_bugreport.py")
         ui = load("demiarch_assistant_bugreport_ui", "assistant_bugreport_ui.py")
         self.bugreport_dialog = ui.BugReportDialog(self, module, self.Gtk, self.GLib, Gdk)
+        self.bugreport_dialog.win.connect(
+            "destroy", lambda *_: self.GLib.idle_add(self._dialog_destroyed))
+        self.sync_panel_hold()
         return self.bugreport_dialog
+
+    def _dialog_destroyed(self):
+        self.sync_panel_hold()
+        return False
 
     def close(self):
         if self.closed:
             return
         self.closed = True
+        if self._activation_source is not None:
+            self.GLib.source_remove(self._activation_source)
+            self._activation_source = None
         with self._ui_lock:
             pipe = self._ui_pipe
             self._ui_pipe = None
@@ -1281,7 +1385,17 @@ class ChatWindow:
             self.bugreport_dialog.close()
         self.tools.close()
         self.stop()
+        self.generation += 1
+        self.op = None
+        self._protected_op = None
         self.history.clear()
+        self.cards.clear()
+        for dialog in list(self._panel_dialogs):
+            dialog.destroy()
+        self._panel_dialogs.clear()
+        for child in self.messages.get_children():
+            child.destroy()
+        self.entry.set_text("")
         self.connection.close()
 
 
@@ -1306,7 +1420,7 @@ def main():
 
         def activated(_fd, _condition):
             if instance.accept():
-                window.win.present()
+                window.activate_panel()
             return True
 
         watch = GLib.io_add_watch(instance.server.fileno(), GLib.IO_IN, activated)
