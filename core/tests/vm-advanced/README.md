@@ -42,7 +42,9 @@ core/tests/run-vm-install-advanced.sh --status --workdir /tmp/demiarch-advanced
 
 The command exits with a nonzero status if any check fails. `run.log` contains the
 results, and `serial-*.log` contains the console of each boot. The generated test
-password is replaced with `[redacted]` in the logs and status output. Disk images,
+password is replaced with `[redacted]` in the logs, status and other test metadata.
+After QEMU stops, every run deletes `control/install.sh` and all `control/command-*.sh`
+scripts, including when `--keep` is used or the run fails or is interrupted. Disk images,
 extracted boot files and firmware variables are deleted after the run unless
 `--keep` is given. Images are sparse, but an installation still writes several
 gigabytes; allow at least 5 GiB of free space.

@@ -764,6 +764,8 @@ def execute(a, fw):
         except BlockingIOError:
             raise Failure("another Advanced VM test is running; only one scenario may run at a time")
         previous = read_active()
+        if previous and previous != a.workdir and os.path.isfile(os.path.join(previous, MARKER)):
+            remove_control_scripts(previous)
         if previous and disk_files_exist(previous) and previous != a.workdir:
             raise Failure(f"disk images from a previous run remain in {previous}; "
                           "delete those disk images before running another scenario")
@@ -778,6 +780,8 @@ def execute(a, fw):
                 os.makedirs(work, mode=0o700)
             refusal = kept_images_refusal(work, a.replace_kept)
             if refusal:
+                # Clean up scripts left by an earlier version without touching kept images.
+                remove_control_scripts(work)
                 raise Failure(refusal)
             for name in OWNED:
                 remove(os.path.join(work, name))
@@ -792,6 +796,8 @@ def execute(a, fw):
             raise Failure(f"interrupted by signal {signum}")
         signal.signal(signal.SIGTERM, interrupted)
         signal.signal(signal.SIGINT, interrupted)
+        if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+            signal.signal(signal.SIGHUP, interrupted)
         ok = False
         try:
             workflow(run, fw)
@@ -800,31 +806,48 @@ def execute(a, fw):
             detail = str(e) if isinstance(e, (Failure, OSError)) else f"{type(e).__name__}: {e}"
             run.say(f"FAIL {detail}")
         finally:
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
-            stop_vm(run)
-            if a.keep:
-                run.sizes()
-                run.say(f"INFO images kept in {work}; delete disk*.img there before another scenario")
-            else:
-                for name in DISK_FILES:
-                    remove(os.path.join(work, name))
-                lock_write(lock, "")
-            run.stage("PASS" if ok else "FAIL")
-            run.log.close()
-            scrub_logs(work, run.secrets)
+            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(signum, signal.SIG_IGN)
+            try:
+                try:
+                    stop_vm(run)
+                finally:
+                    remove_control_scripts(work)
+                if a.keep:
+                    run.sizes()
+                    run.say(f"INFO images kept in {work}; delete disk*.img there before another scenario")
+                else:
+                    for name in DISK_FILES:
+                        remove(os.path.join(work, name))
+                    lock_write(lock, "")
+                run.stage("PASS" if ok else "FAIL")
+            finally:
+                run.log.close()
+                scrub_logs(work, run.secrets)
         return 0 if ok else 1
 
 
+def remove_control_scripts(work):
+    control = os.path.join(work, "control")
+    if os.path.islink(control) or not os.path.isdir(control):
+        return
+    for name in os.listdir(control):
+        if name == "install.sh" or (name.startswith("command-") and name.endswith(".sh")):
+            os.unlink(os.path.join(control, name))
+
+
 def scrub_logs(work, secrets):
-    """Final pass so no log left in the work directory contains a secret."""
+    """Final pass so no remaining log or test metadata contains a secret."""
     secrets = [s.encode() for s in secrets if s]
     if not secrets:
         return
-    for name in sorted(os.listdir(work)):
-        path = os.path.join(work, name)
-        if not (name.endswith(".log") or name == "status.json") or not os.path.isfile(path) \
-                or os.path.islink(path):
+    paths = [os.path.join(work, name) for name in sorted(os.listdir(work))
+             if name.endswith(".log") or (name in OWNED and name not in DISK_FILES)]
+    control = os.path.join(work, "control")
+    if os.path.isdir(control) and not os.path.islink(control):
+        paths += [os.path.join(control, name) for name in sorted(os.listdir(control))]
+    for path in paths:
+        if not os.path.isfile(path) or os.path.islink(path):
             continue
         with open(path, "rb") as f:
             data = f.read()
