@@ -1627,10 +1627,9 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             dg.style(key_lbl, "demiarch-empty")
             title_line.pack_start(key_lbl, True, True, 0)
 
-            mod_badge = Gtk.Label(label="Modified")
-            dg.style(mod_badge, "demiarch-badge")
-            mod_badge.set_no_show_all(True)
-            mod_badge.set_visible(is_mod)
+            mod_badge, rst = dg.modified_controls(
+                Gtk, is_mod, f"Reset {key} to default ({opt['default']})",
+                lambda _b, k=key: self.reset_option(k))
             title_line.pack_start(mod_badge, False, False, 0)
             if opt.get("deprecated"):
                 dep_badge = Gtk.Label(label="Deprecated")
@@ -1652,11 +1651,6 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
             widget = self._build_control(opt, val)
             right.pack_start(widget, False, False, 0)
 
-            rst = Gtk.Button(label="Reset")
-            rst.set_tooltip_text(f"Reset {key} to default ({opt['default']})")
-            rst.connect("clicked", lambda _b, k=key: self.reset_option(k))
-            rst.set_no_show_all(True)
-            rst.set_visible(is_mod)
             right.pack_start(rst, False, False, 0)
 
             self.row_widgets[key] = (mod_badge, rst)
@@ -1845,8 +1839,7 @@ def create_window(categories=None, keys=None, exclude_keys=(), host=None):
                 pair = self.row_widgets.get(key)
                 if pair is not None:
                     mod_badge, rst_btn = pair
-                    mod_badge.set_visible(True)
-                    rst_btn.set_visible(True)
+                    dg.sync_modified_controls((mod_badge, rst_btn), True)
                 suffix = " (Hyprland reloaded)" if reloaded else " (saved)"
                 self.win.set_status(f"{key} = {format_display_value(key, norm)}{suffix}")
             except (ValueError, OSError) as err:

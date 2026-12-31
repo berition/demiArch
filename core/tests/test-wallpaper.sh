@@ -196,7 +196,7 @@ bash "$wp" next "$work/empty-enabled-lib"
 check "#193 next: enabled/ exists but is empty, so the active wallpaper is shown again (never a disabled one)" \
   '[[ $(cat "$state_dir/wallpaper-current") == "$work/empty-enabled-lib/disabled.jpg" ]] && grep -q "^swaybg -m fill -i $work/empty-enabled-lib/disabled.jpg$" "$MOCK/log"'
 check "#193 next: enabled/ exists but is empty, so the active wallpaper's colors are taken again" \
-  'grep -q "^matugen image $work/empty-enabled-lib/disabled.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log"'
+  'grep -q "^matugen image $work/empty-enabled-lib/disabled.jpg --source-color-index 0 -t scheme-expressive$" "$MOCK/log"'
 
 mkdir -p "$work/flat-lib"
 printf 'flat' > "$work/flat-lib/only.jpg"
@@ -211,7 +211,7 @@ done
 check "#193 next: no enabled/ folder means 0 in rotation, so the active wallpaper stays (no random pick)" \
   '[[ $flat_changed == 0 ]] && ! grep -q "$work/flat-lib/" "$MOCK/log"'
 check "#193 next: no enabled/ folder refreshes the active wallpaper's colors" \
-  '[[ $(grep -c "^matugen image $default_wp --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log") == 4 ]]'
+  '[[ $(grep -c "^matugen image $default_wp --source-color-index 0 -t scheme-expressive$" "$MOCK/log") == 4 ]]'
 
 mkdir -p "$work/rot-lib/enabled"
 printf 'a' > "$work/rot-lib/enabled/one.jpg"
@@ -262,7 +262,7 @@ bash "$wp" next "$work/one-lib"
 check "#193 next: 1 in rotation re-applies that wallpaper" \
   '[[ $(cat "$state_dir/wallpaper-current") == "$work/one-lib/enabled/solo.jpg" ]] && [[ $(grep -c "^swaybg -m fill -i $work/one-lib/enabled/solo.jpg$" "$MOCK/log") == 2 ]]'
 check "#193 next: 1 in rotation takes that wallpaper's colors again" \
-  '[[ $(grep -c "^matugen image $work/one-lib/enabled/solo.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log") == 2 ]]'
+  '[[ $(grep -c "^matugen image $work/one-lib/enabled/solo.jpg --source-color-index 0 -t scheme-expressive$" "$MOCK/log") == 2 ]]'
 
 # The rotation wallpaper itself was taken out of rotation and is still active: refresh it.
 WALLPAPER_DIR=$work/one-lib bash "$wm" disable "$work/one-lib/enabled/solo.jpg" >/dev/null
@@ -273,7 +273,7 @@ check "#403 disable: switching off the last rotation wallpaper shows the default
 reset_mock
 bash "$wp" next "$work/one-lib"
 check "#403 next: rotation emptied, so the default dA wallpaper is shown instead of the former one" \
-  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^swaybg -m fill -i $default_wp$" "$MOCK/log" && grep -q "^matugen image $default_wp --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && ! grep -q "$work/one-lib/solo.jpg" "$MOCK/log"'
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^swaybg -m fill -i $default_wp$" "$MOCK/log" && grep -q "^matugen image $default_wp --source-color-index 0 -t scheme-expressive$" "$MOCK/log" && ! grep -q "$work/one-lib/solo.jpg" "$MOCK/log"'
 
 mkdir -p "$work/none-lib"
 rm -f "$state_dir/wallpaper-current"
@@ -314,7 +314,7 @@ WALLPAPER_DIR=$work/start-empty-lib bash "$wp" start
 check "start: empty enabled/ and a recorded active wallpaper keeps that wallpaper" \
   '[[ $(cat "$state_dir/wallpaper-current") == "$work/start-empty-lib/chosen.jpg" ]] && grep -q "^swaybg -m fill -i $work/start-empty-lib/chosen.jpg$" "$MOCK/log" && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
 check "start: empty enabled/ and a recorded active wallpaper takes that wallpaper's colors again" \
-  'grep -q "^matugen image $work/start-empty-lib/chosen.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log"'
+  'grep -q "^matugen image $work/start-empty-lib/chosen.jpg --source-color-index 0 -t scheme-expressive$" "$MOCK/log"'
 
 rm -f "$state_dir/wallpaper-current"
 reset_mock
@@ -341,7 +341,7 @@ WALLPAPER_DIR=$work/start-no-enabled-lib bash "$wp" start
 check "start: no enabled/ and a recorded active wallpaper keeps that wallpaper" \
   '[[ ! -d $work/start-no-enabled-lib/enabled && $(cat "$state_dir/wallpaper-current") == "$work/start-no-enabled-lib/chosen.jpg" ]] && grep -q "^swaybg -m fill -i $work/start-no-enabled-lib/chosen.jpg$" "$MOCK/log" && ! grep -q "$work/start-no-enabled-lib/one.jpg" "$MOCK/log" && ! grep -q "$work/start-no-enabled-lib/two.png" "$MOCK/log" && ! grep -q "demiarch-default.jpg" "$MOCK/log"'
 check "start: no enabled/ and a recorded active wallpaper takes that wallpaper's colors again" \
-  'grep -q "^matugen image $work/start-no-enabled-lib/chosen.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && ! grep -q "$work/start-no-enabled-lib/one.jpg" "$MOCK/log" && ! grep -q "$work/start-no-enabled-lib/two.png" "$MOCK/log"'
+  'grep -q "^matugen image $work/start-no-enabled-lib/chosen.jpg --source-color-index 0 -t scheme-expressive$" "$MOCK/log" && ! grep -q "$work/start-no-enabled-lib/one.jpg" "$MOCK/log" && ! grep -q "$work/start-no-enabled-lib/two.png" "$MOCK/log"'
 
 # Nothing recorded yet (or the recorded file is gone): a flat folder still picks from itself.
 rm -f "$state_dir/wallpaper-current"
@@ -361,12 +361,12 @@ check "#193 binds: Super+Alt+B still runs wallpaper.sh next" \
 reset_mock
 bash "$wp" set "$lib/My Space Pic.png"
 check "wallpaper.sh set: image runs matugen on the image and starts swaybg" \
-  'grep -q "^matugen image $lib/My Space Pic.png --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && grep -q "^swaybg -m fill -i $lib/My Space Pic.png$" "$MOCK/log"'
+  'grep -q "^matugen image $lib/My Space Pic.png --source-color-index 0 -t scheme-expressive$" "$MOCK/log" && grep -q "^swaybg -m fill -i $lib/My Space Pic.png$" "$MOCK/log"'
 
 reset_mock
 bash "$wp" set "$lib/enabled/neon-loop.mov"
 check "wallpaper.sh set: .mov video extracts frame for matugen and plays via mpvpaper" \
-  'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop quiet ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
+  'grep -q "^ffmpeg .*-i $lib/enabled/neon-loop.mov " "$MOCK/log" && grep -q "^matugen image $XDG_CACHE_HOME/demiarch/wallpaper-frame.jpg --source-color-index 0 -t scheme-expressive$" "$MOCK/log" && grep -q "^mpvpaper -p -o no-audio loop quiet ALL $lib/enabled/neon-loop.mov$" "$MOCK/log"'
 
 mkdir -p "$work/bin-nompv"
 for t in hyprctl matugen swaybg ffmpeg notify-send sleep; do
@@ -1014,7 +1014,7 @@ check "#403 toggle: the last wallpaper in rotation can be switched off (no guard
 check "#403 toggle: switching off the last wallpaper shows the default dA wallpaper right away" \
   '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^swaybg -m fill -i $default_wp$" "$MOCK/log"'
 check "#403 toggle: switching off the last wallpaper takes the default dA wallpaper's colors" \
-  'grep -q "^matugen image $default_wp --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log"'
+  'grep -q "^matugen image $default_wp --source-color-index 0 -t scheme-expressive$" "$MOCK/log"'
 check "#403 toggle: the switched-off wallpapers are kept in the library, not deleted" \
   '[[ $(WALLPAPER_DIR=$all_lib bash "$wm" list | grep -c "^disabled") == 3 ]] && ! WALLPAPER_DIR=$all_lib bash "$wm" list | grep -q "^enabled"'
 check "#403 gallery: with all wallpapers off, no card is marked active" \
@@ -1052,7 +1052,7 @@ check "#403 start: after re-enabling, login picks from rotation instead of the d
 reset_mock
 WALLPAPER_DIR=$all_lib bash "$wm" disable "$all_lib/enabled/two.png" >/dev/null
 check "#403 disable: switching the re-enabled wallpaper off again returns to the default" \
-  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^matugen image $default_wp --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log"'
+  '[[ $(cat "$state_dir/wallpaper-current") == "$default_wp" ]] && grep -q "^matugen image $default_wp --source-color-index 0 -t scheme-expressive$" "$MOCK/log"'
 
 # Videos count as rotation too: switching off the last video falls back the same way.
 vid_lib=$work/all-off-video-lib
@@ -1149,15 +1149,15 @@ printf '%s\n' "$scheme_lib/pic.jpg" > "$state_dir/wallpaper-current"
 
 check "#574 schemes: lists the 9 supported matugen schemes, fruit-salad first" \
   '[[ $(bash "$wp" schemes) == "$(printf "scheme-fruit-salad\nscheme-tonal-spot\nscheme-vibrant\nscheme-expressive\nscheme-rainbow\nscheme-fidelity\nscheme-content\nscheme-neutral\nscheme-monochrome")" ]]'
-check "#574 scheme: prints scheme-fruit-salad when no scheme is saved" \
-  '[[ $(bash "$wp" scheme) == scheme-fruit-salad && ! -e $scheme_file ]]'
+check "#574 scheme: prints scheme-expressive when no scheme is saved" \
+  '[[ $(bash "$wp" scheme) == scheme-expressive && ! -e $scheme_file ]]'
 check "#574 help: usage lists the scheme and schemes commands" \
   'usage=$(bash "$wp" --help 2>&1 || true); [[ $usage == *"wallpaper.sh scheme NAME"* && $usage == *"wallpaper.sh schemes"* && $usage == *"wallpaper.sh browser"* ]]'
 
 reset_mock
 WALLPAPER_DIR=$scheme_lib bash "$wp" set "$scheme_lib/pic.jpg"
-check "#574 default: matugen image gets -t scheme-fruit-salad when no scheme is saved" \
-  'grep -q "^matugen image $scheme_lib/pic.jpg --source-color-index 0 -t scheme-fruit-salad$" "$MOCK/log"'
+check "#574 default: matugen image gets -t scheme-expressive when no scheme is saved" \
+  'grep -q "^matugen image $scheme_lib/pic.jpg --source-color-index 0 -t scheme-expressive$" "$MOCK/log"'
 
 reset_mock
 out=$(bash "$wp" scheme vibrant); rc=$?
@@ -1194,13 +1194,13 @@ for bad in '' 'scheme-nope' 'vibrant; rm' 'scheme-vibrant extra'; do
   printf '%s\n' "$bad" > "$scheme_file"
   reset_mock
   WALLPAPER_DIR=$scheme_lib bash "$wp" colors "$scheme_lib/pic.jpg"
-  check "#574 invalid state [$bad]: falls back to -t scheme-fruit-salad" \
-    '[[ $(bash "$wp" scheme) == scheme-fruit-salad ]] && grep -q -- "-t scheme-fruit-salad$" "$MOCK/log"'
+  check "#574 invalid state [$bad]: falls back to -t scheme-expressive" \
+    '[[ $(bash "$wp" scheme) == scheme-expressive ]] && grep -q -- "-t scheme-expressive$" "$MOCK/log"'
 done
 
 printf 'scheme-neutral\n' > "$work/scheme-target"
 ln -sfn "$work/scheme-target" "$scheme_file"
-check "#574 symlink state: a symlinked color-scheme is ignored when reading" '[[ $(bash "$wp" scheme) == scheme-fruit-salad ]]'
+check "#574 symlink state: a symlinked color-scheme is ignored when reading" '[[ $(bash "$wp" scheme) == scheme-expressive ]]'
 bash "$wp" scheme content >/dev/null
 check "#574 symlink state: saving replaces the symlink and leaves its target alone" \
   '[[ ! -L $scheme_file && $(cat "$scheme_file") == scheme-content && $(cat "$work/scheme-target") == scheme-neutral ]]'

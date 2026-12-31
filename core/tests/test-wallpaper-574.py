@@ -150,12 +150,12 @@ class Wallpaper574(unittest.TestCase):
         model = combo.get_model()
         return [row[0] for row in model]
 
-    def test_dropdown_lists_friendly_names_and_defaults_to_fruit_salad(self):
+    def test_dropdown_lists_friendly_names_and_defaults_to_expressive(self):
         app, Gtk = self.open_gallery()
         self.assertIsInstance(app.scheme_combo, Gtk.ComboBoxText)
         self.assertEqual(self.combo_labels(app.scheme_combo, Gtk), [label for _, label in SCHEMES])
-        self.assertEqual(app.scheme_combo.get_active_id(), "scheme-fruit-salad")
-        self.assertEqual(app.scheme_combo.get_active_text(), "Fruit Salad")
+        self.assertEqual(app.scheme_combo.get_active_id(), "scheme-expressive")
+        self.assertEqual(app.scheme_combo.get_active_text(), "Expressive")
         labels = []
 
         def walk(w):
@@ -184,7 +184,7 @@ class Wallpaper574(unittest.TestCase):
         with open(os.path.join(self.state, "color-scheme"), "w") as fh:
             fh.write("scheme-bogus\n")
         app, Gtk = self.open_gallery()
-        self.assertEqual(app.scheme_combo.get_active_id(), "scheme-fruit-salad")
+        self.assertEqual(app.scheme_combo.get_active_id(), "scheme-expressive")
         app.win.destroy()
 
     def test_choosing_a_scheme_saves_and_rethemes_without_moving_the_scroll(self):
@@ -213,6 +213,133 @@ class Wallpaper574(unittest.TestCase):
         self.assertEqual(app.scroll.get_vadjustment().get_value(), before)
         app.win.destroy()
 
+
+    def run_wallpaper(self, *args, env=None):
+        e = dict(env or self.env)
+        e.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        e.pop("WALLPAPER_DIR", None)
+        e.pop("DEMIARCH_DRY_RUN", None)
+        result = subprocess.run(["bash", self.wp, *args], env=e, capture_output=True,
+                                text=True, timeout=20, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout.strip()
+
+    def save_scheme(self, value):
+        with open(os.path.join(self.state, "color-scheme"), "w") as fh:
+            fh.write(value)
+
+    def run_rebuild_colors(self):
+        """Run the Colors step at the end of demiarch update / rebuild, as the current user."""
+        rebuild = os.path.join(os.path.dirname(HERE), "tools", "rebuild")
+        with open(rebuild) as fh:
+            source = fh.read()
+        function = source[source.index("retheme() {"):source.index("\nmain() {")]
+        installed = os.path.join(self.home, ".config", "hypr", "wallpaper.sh")
+        shutil.copy(self.wp, installed)
+        os.chmod(installed, 0o755)
+        stubs = r'''set -euo pipefail
+state_get() { id -un; }
+config_home() { echo "$HOME"; }
+log() { :; }
+warn() { echo "$*" >&2; }
+''' + "\n"
+        e = dict(self.env)
+        e.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        e.pop("WALLPAPER_DIR", None)
+        e.pop("DEMIARCH_DRY_RUN", None)
+        e["DEMIARCH_ROOT"] = os.path.dirname(HERE)
+        e["DEMIARCH_RUN_USER_ROOT"] = os.path.join(self.tmp, "no-run-user")
+        result = subprocess.run(["bash", "-c", stubs + function + "\nretheme"],
+                                env=e, capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_fresh_first_login_uses_expressive(self):
+        os.remove(os.path.join(self.state, "wallpaper-current"))
+        shutil.rmtree(self.lib)
+        os.makedirs(self.lib)
+        self.run_wallpaper("start")
+        default = os.path.join(self.home, ".config", "hypr", "wallpapers", "demiarch-default.jpg")
+        self.assertEqual(self.run_wallpaper("scheme"), "scheme-expressive")
+        self.assertEqual(self.matugen_calls(), [
+            f"matugen image {default} --source-color-index 0 -t scheme-expressive"])
+        self.assertIsNone(self.saved())
+        self.save_scheme("")
+        self.run_wallpaper("theme")
+        self.assertEqual(self.run_wallpaper("scheme"), "scheme-expressive")
+        self.assertTrue(self.matugen_calls()[-1].endswith(" -t scheme-expressive"))
+
+    def test_update_migration_runs_once_and_regenerates_theme(self):
+        self.save_scheme("scheme-tonal-spot" + "\n")
+        marker = os.path.join(self.state, "color-scheme-expressive-migrated")
+        # Record the saved scheme and marker at the moment matugen regenerates the palette.
+        write_exec(os.path.join(self.bin, "matugen"), r'''#!/usr/bin/env bash
+printf 'matugen %s\n' "$*" >> "$MOCK_LOG"
+state=$XDG_STATE_HOME/demiarch
+test -f "$state/color-scheme-expressive-migrated" && echo "marker present" >> "$MOCK_LOG"
+echo "saved $(cat "$state/color-scheme")" >> "$MOCK_LOG"
+''')
+        if os.geteuid() == 0:
+            self.run_wallpaper("migrate-color-scheme")
+        else:
+            self.run_rebuild_colors()
+        self.assertEqual(self.saved(), "scheme-expressive")
+        self.assertTrue(os.path.isfile(marker))
+        self.assertEqual(self.matugen_calls(), [
+            f"matugen image {self.active} --source-color-index 0 -t scheme-expressive"])
+        with open(self.log) as fh:
+            log = fh.read()
+        self.assertIn("marker present", log)
+        self.assertIn("saved scheme-expressive", log)
+
+        self.run_wallpaper("scheme", "scheme-tonal-spot")
+        self.assertTrue(os.path.isfile(marker))
+        if os.geteuid() != 0:
+            self.run_rebuild_colors()
+        self.assertEqual(self.saved(), "scheme-tonal-spot")
+
+    def test_migration_with_marker_does_nothing(self):
+        self.save_scheme("scheme-fruit-salad" + "\n")
+        marker = os.path.join(self.state, "color-scheme-expressive-migrated")
+        with open(marker, "w") as fh:
+            fh.write("scheme-expressive" + "\n")
+        scheme = os.path.join(self.state, "color-scheme")
+        before = [(os.stat(f).st_mtime_ns, os.stat(f).st_ino) for f in (scheme, marker)]
+        self.run_wallpaper("migrate-color-scheme")
+        self.assertEqual(self.saved(), "scheme-fruit-salad")
+        self.assertEqual(self.matugen_calls(), [])
+        self.assertEqual([(os.stat(f).st_mtime_ns, os.stat(f).st_ino) for f in (scheme, marker)], before)
+
+    def test_modified_is_shown_only_for_non_expressive_schemes(self):
+        app, Gtk = self.open_gallery()
+        self.assertFalse(app.scheme_modified.get_visible())
+        self.assertFalse(app.scheme_reset.get_visible())
+        self.assertEqual(app.scheme_modified.get_text(), "Modified")
+        for scheme, _label in SCHEMES:
+            with self.subTest(scheme=scheme):
+                self.save_scheme(scheme + "\n")
+                app.sync_color_scheme()
+                app.show_all()
+                self.pump(Gtk)
+                self.assertEqual(app.scheme_modified.get_visible(), scheme != "scheme-expressive")
+                self.assertEqual(app.scheme_reset.get_visible(), scheme != "scheme-expressive")
+        app.win.destroy()
+
+    def test_reset_changes_color_scheme_to_expressive(self):
+        self.save_scheme("scheme-vibrant" + "\n")
+        app, Gtk = self.open_gallery()
+        self.assertTrue(app.scheme_reset.get_visible())
+        app.scheme_reset.clicked()
+        self.pump(Gtk, until=lambda: not app.busy and self.saved() == "scheme-expressive"
+                  and app.color_scheme == "scheme-expressive")
+        self.assertEqual(self.saved(), "scheme-expressive")
+        self.assertEqual(app.scheme_combo.get_active_id(), "scheme-expressive")
+        self.assertIn(f"matugen image {self.active} --source-color-index 0 -t scheme-expressive",
+                      self.matugen_calls())
+        self.assertFalse(app.scheme_modified.get_visible())
+        self.assertFalse(app.scheme_reset.get_visible())
+        app.win.destroy()
 
 if __name__ == "__main__":
     sys.path.insert(0, HYPR)

@@ -21,7 +21,7 @@
 #   wallpaper.sh restore      show the current wallpaper again if a monitor has no wallpaper surface (#611)
 #   wallpaper.sh watch        watch for monitors reconnecting and restore a missing wallpaper (#611)
 #   wallpaper.sh migrate      move ~/Pictures/wallpapers and saved wallpaper paths to ~/Pictures/Wallpapers (#457)
-#   wallpaper.sh scheme       print the matugen color scheme in use (scheme-fruit-salad by default)
+#   wallpaper.sh scheme       print the matugen color scheme in use (scheme-expressive by default)
 #   wallpaper.sh scheme NAME  save a color scheme and re-theme the active wallpaper with it
 #                             (NAME is scheme-vibrant, or vibrant, Vibrant, tonal_spot, ...)
 #   wallpaper.sh schemes      list the supported matugen color schemes
@@ -46,6 +46,13 @@ folder=${WALLPAPER_DIR:-$pictures/Wallpapers}
 default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.jpg
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
+if [[ ${1:-} == migrate-color-scheme ]]; then
+  [[ ! -e $state/color-scheme-expressive-migrated && ! -L $state/color-scheme-expressive-migrated ]] || exit 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} && ${DEMIARCH_DRY_RUN:-} != 0 ]]; then
+    echo "would switch the color scheme to scheme-expressive once"
+    exit 0
+  fi
+fi
 [[ ${1:-} == rotation-images ]] || mkdir -p "$state" "$cache"
 
 # One wallpaper change at a time (#160). A swap, a Wallpaper Manager apply, login, and the
@@ -62,7 +69,7 @@ lock_wallpaper() {
 protected_signals=0
 
 # Color scheme (#574): the matugen scheme type (-t) used for every palette. Saved in
-# color-scheme; scheme-fruit-salad when nothing is saved, or the saved value is not one of
+# color-scheme; scheme-expressive when nothing is saved, or the saved value is not one of
 # the supported schemes.
 color_schemes=(scheme-fruit-salad scheme-tonal-spot scheme-vibrant scheme-expressive
                scheme-rainbow scheme-fidelity scheme-content scheme-neutral scheme-monochrome)
@@ -83,14 +90,14 @@ normalize_scheme() {
   return 1
 }
 
-# color_scheme: the saved scheme, or scheme-fruit-salad when it is unset, empty, invalid, or
+# color_scheme: the saved scheme, or scheme-expressive when it is unset, empty, invalid, or
 # a symlink.
 color_scheme() {
   local saved=''
   if [[ -f $state/color-scheme && ! -L $state/color-scheme ]]; then
     saved=$(head -n 1 "$state/color-scheme" 2>/dev/null || true)
   fi
-  normalize_scheme "$saved" 2>/dev/null || printf 'scheme-fruit-salad'
+  normalize_scheme "$saved" 2>/dev/null || printf 'scheme-expressive'
 }
 
 # save_color_scheme SCHEME: write SCHEME atomically (temp file + rename). A symlink at
@@ -126,6 +133,10 @@ scheme_command() {
     return 1
   fi
   save_color_scheme "$scheme" || { echo "${0##*/}: could not save the color scheme" >&2; return 1; }
+  # A choice made with this version stays through later updates.
+  if [[ ! -e $color_scheme_marker && ! -L $color_scheme_marker ]]; then
+    write_color_scheme_marker || { echo "${0##*/}: could not record the color scheme choice" >&2; return 1; }
+  fi
   printf '%s\n' "$scheme"
   lock_wallpaper
   file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
@@ -136,6 +147,42 @@ scheme_command() {
   return 0
 }
 
+
+# migrate_color_scheme [deferred]: switch an existing install to Expressive once. The rebuild
+# uses deferred because it regenerates the colors right afterwards. The marker keeps later
+# choices made in Settings or from the command line.
+color_scheme_marker=$state/color-scheme-expressive-migrated
+write_color_scheme_marker() {
+  local tmp
+  [[ -d $state && ! -L $state ]] || return 1
+  tmp=$(mktemp "$state/.color-scheme.XXXXXX") || return 1
+  if printf 'scheme-expressive\n' > "$tmp" && chmod 644 "$tmp" \
+      && mv -fT -- "$tmp" "$color_scheme_marker"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+migrate_color_scheme() {
+  [[ ! -e $color_scheme_marker && ! -L $color_scheme_marker ]] || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} && ${DEMIARCH_DRY_RUN:-} != 0 ]]; then
+    echo "would switch the color scheme to scheme-expressive once"
+    return 0
+  fi
+  if ! save_color_scheme scheme-expressive || ! write_color_scheme_marker; then
+    echo "${0##*/}: could not switch the color scheme to scheme-expressive" >&2
+    return 1
+  fi
+  [[ ${1:-} != deferred ]] || return 0
+  local file
+  file=$(head -n 1 "$state/wallpaper-current" 2>/dev/null || true)
+  [[ -f $file && -r $file ]] || file=$default
+  if [[ -f $file && -r $file ]]; then
+    colors "$file"
+  fi
+  return 0
+}
 
 # say MESSAGE: a wallpaper warning or error; critical urgency shows it in red and keeps it (#417).
 say() { notify-send -a demiArch -u critical "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
@@ -823,7 +870,7 @@ migrate_wallpapers_dir() {
 }
 
 case ${1:-next} in
-  start|next|set|screen|colors|theme|migrate|restore) lock_wallpaper ;;
+  start|next|set|screen|colors|theme|migrate|migrate-color-scheme|restore) lock_wallpaper ;;
 esac
 
 case ${1:-next} in
@@ -881,6 +928,7 @@ case ${1:-next} in
   restore) restore_missing ;;
   watch)   watch ;;
   scheme)  shift; scheme_command "$@" ;;
+  migrate-color-scheme) shift; migrate_color_scheme "$@" ;;
   rotation-images) rotation_images ;;
   schemes) printf '%s\n' "${color_schemes[@]}" ;;
   *)       sed -n '2,31p' "$0" >&2; exit 1 ;;
