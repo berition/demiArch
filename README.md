@@ -174,7 +174,7 @@ fade, outside-click/cursor-leave dismissal, and panel switching. To add a new pa
 the local assistant anchored bottom-center), pass `anchor="bottom-center"` (normalized to
 `"south"` -> `org.demiarch.panel.south`) to `CornerPanelWindow`.
 
-The app launcher and the Settings Hub have a sort button to the right of their search
+The app launcher has a sort button to the right of its search
 field. It lists items alphabetically (the default), by most used, or by most recent.
 The launcher remembers its choice. Typing in the app launcher puts the best
 match first. Settings pages keep a fixed order.
