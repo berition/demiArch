@@ -8,6 +8,14 @@ source "$DEMIARCH_ROOT/lib/common.sh"
 source "$DEMIARCH_ROOT/lib/packages.sh"
 
 conf=${DEMIARCH_DESTDIR:-}/boot/limine.conf
+if [[ -e ${DEMIARCH_DESTDIR:-}/etc/demiarch/shared-esp ]]; then
+  boot=${DEMIARCH_DESTDIR:-}/boot
+  conf=$boot/EFI/demiarch/limine.conf
+  if [[ -L $boot/EFI || -L $boot/EFI/demiarch || -L $conf ]]; then
+    warn "the shared EFI configuration is a symbolic link, so it is left alone"
+    exit 0
+  fi
+fi
 [[ -f $conf ]] || { echo "no $conf, so no kernel options to check"; exit 0; }
 hardware_ensure
 extra=$(kernel_cmdline_extra)

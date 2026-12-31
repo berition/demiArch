@@ -29,6 +29,7 @@ AX_CREATED=()
 # Partitions left by an earlier Advanced run that this run reuses.
 AX_LEFT=()
 AX_LEFT_STATE=''
+AX_LEFT_OLD=''
 # Set when the leftovers were found from their GPT partition names alone.
 AX_LEFT_TAGS=0
 # Short random id for this run, written into the GPT name of each partition it creates.
@@ -628,6 +629,11 @@ ax_format() {
         ax_check_selected "$m"
         ax_done "kept existing partition $part for $m without formatting"
         continue ;;
+      share)
+        [[ $m == /boot ]] || ax_fail "only /boot can share a partition"
+        ax_check_selected "$m"
+        ax_done "kept existing EFI system partition $part for sharing without formatting"
+        continue ;;
       format)
         [[ ${AX_CONFIRMED["$part"]:-} == 1 ]] \
           || ax_fail "erasing $part was not confirmed"
@@ -696,8 +702,10 @@ ax_mount() {
   AX_MOUNTS+=(/mnt/var/cache/pacman/pkg)
   mount --mkdir -o "$opts,subvol=@snapshots" "$root" /mnt/.snapshots || ax_fail "could not mount /mnt/.snapshots"
   AX_MOUNTS+=(/mnt/.snapshots)
-  mount --mkdir "$boot" /mnt/boot || ax_fail "could not mount $boot at /mnt/boot"
-  AX_MOUNTS+=(/mnt/boot)
+  if [[ ${AD_PLAN["/boot.action"]:-} != share ]]; then
+    mount --mkdir "$boot" /mnt/boot || ax_fail "could not mount $boot at /mnt/boot"
+    AX_MOUNTS+=(/mnt/boot)
+  fi
   ax_done "mounted the new partitions at /mnt"
 }
 
@@ -809,6 +817,13 @@ ax_prepare_system_install() {
     SUBVOLUMES=(@ @log @pkg @snapshots)
   fi
   ADVANCED_INSTALL=1
+  ADVANCED_SHARED_ESP=0
+  if [[ ${AD_PLAN["/boot.action"]:-} == share ]]; then
+    ADVANCED_SHARED_ESP=1
+    # Keep both CPU vendors' microcode in the shared-mode directory.
+    case " ${PACKAGES[*]} " in *" amd-ucode "*) ;; *) PACKAGES+=(amd-ucode) ;; esac
+    case " ${PACKAGES[*]} " in *" intel-ucode "*) ;; *) PACKAGES+=(intel-ucode) ;; esac
+  fi
   ax_prepare_fstab
   # Installation state shared with the installer.
   # shellcheck disable=SC2034
@@ -2003,7 +2018,7 @@ ax_reload_targets() {
 # Entry after the plan is allocated and the review printed. Runs inside the planner subshell.
 adv_execute() {
   local repo=$1 m
-  adv_refuse_shared_exec
+  adv_recheck_shared_exec
   AX_TMP=$(mktemp -d) || adv_die "cannot create a temporary directory"
   trap ax_cleanup EXIT
   trap 'exit 130' INT
@@ -2067,6 +2082,7 @@ adv_execute() {
   ax_planned > "$AX_TMP/replanned"
   cmp -s "$saved_plan" "$AX_TMP/replanned" || adv_die "the planned layout no longer matches the disks; review them again"
   ax_check_all_selected
+  adv_recheck_shared_exec
 
   : > "$AX_LOG" 2>/dev/null || true
   ax_log "Advanced install confirmed for ${AD_TARGETS[*]}"

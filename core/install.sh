@@ -25,7 +25,7 @@
 # pages with a step bar, a Wi-Fi picker, a drive picker with an erase warning, and a review page.
 # Everything it prints is also saved in /tmp/demiarch-install.log. Options:
 #   -n, --dry-run     read this computer, print the whole plan, change nothing
-#       --advanced    preview an Advanced disk layout in free space (requires --dry-run)
+#       --advanced    install with an Advanced disk layout (add --dry-run to check it)
 #       --plan FILE   disk plan for --advanced; see docs/install-terminal.md
 #   -p, --plain       no full-screen pages: ask the questions one line at a time
 #       --no-tui      the same as --plain

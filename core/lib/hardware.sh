@@ -494,7 +494,9 @@ hardware_detect_system() {
     [[ $mountpoint == / ]] && HW_ROOT_FILESYSTEM=$type
   done < <(cat "$root/proc/mounts" 2>/dev/null || true)
   HW_BOOTLOADER=unknown
-  if [[ -f $root/boot/limine.conf || -f $root/boot/limine/limine.conf ]]; then
+  if [[ -f $root/etc/demiarch/shared-esp ]]; then
+    if [[ -f $root/boot/EFI/demiarch/limine.conf ]]; then HW_BOOTLOADER=limine; fi
+  elif [[ -f $root/boot/limine.conf || -f $root/boot/limine/limine.conf ]]; then
     HW_BOOTLOADER=limine
   fi
   HW_STORAGE_DISKS='' HW_STORAGE_LAYOUT=''
