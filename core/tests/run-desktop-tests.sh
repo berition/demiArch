@@ -1806,7 +1806,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["bash", settings, *args], env=env, check=True, timeout=20)
     with open(log, encoding="utf-8") as fh:
         calls = [json.loads(line) for line in fh]
-    window = os.path.join(hypr, "settings-window.py")
+    window = os.path.join(os.path.realpath(hypr), "settings-window.py")
     assert calls == [[window], [window], [window, "display-settings"],
                      [window, "display-settings"]], calls
 
