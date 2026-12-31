@@ -154,10 +154,30 @@ def load_bugreport():
         return _bugreport
 
 
+def load_diagnostics():
+    import importlib.util
+
+    bugreport = load_bugreport()
+    with _bugreport_lock:
+        module = getattr(bugreport, "_diagnostics", None)
+        if module is None:
+            previous = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "demiarch_mcp_diagnostics", os.path.join(HERE, "mcp_diagnostics.py"))
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                bugreport._diagnostics = module
+            finally:
+                sys.dont_write_bytecode = previous
+        return bugreport, module
+
+
 def build_server(allow_writes=False):
     from typing import Any
     from mcp.server import MCPServer
-    from pydantic import StrictBool, StrictStr
+    from pydantic import StrictBool, StrictInt, StrictStr
 
     tools = SettingsTools()
     server = MCPServer(
@@ -277,6 +297,50 @@ def build_server(allow_writes=False):
             if isinstance(err, ValueError) or type(err).__name__ == "ReportError":
                 return text_result({"error": str(err)[:300]})
             return text_result({"error": "Could not create the bug report draft."})
+
+    def diagnostic_call(method, **kwargs):
+        if adapters.has_control_characters(list(kwargs.values())):
+            return text_result({
+                "error": "input must not contain control characters (below U+0020 or U+007F)"})
+        try:
+            bugreport, diagnostics = load_diagnostics()
+            core = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+            reader = diagnostics.Reader(bugreport, core)
+            return text_result(getattr(reader, method)(**kwargs))
+        except Exception as err:
+            if not isinstance(err, UnicodeError) and (
+                    isinstance(err, ValueError) or type(err).__name__ == "ReportError"):
+                message = str(err)[:600]
+                try:
+                    bugreport = load_bugreport()
+                    message = bugreport.mcp_redact.Redactor()(bugreport.Redactor()(message))
+                except Exception:
+                    message = "Could not read diagnostics or logs."
+                return text_result({"error": message})
+            return text_result({"error": "Could not read diagnostics or logs."})
+
+    @server.tool(
+        name="run_diagnostics",
+        description="Read redacted diagnostics: all, hyprland-config, failed-services "
+                    "(system and user), disk, or video-decode. Default 10 lines per check; "
+                    "maximum 50.",
+    )
+    def run_diagnostics(check: StrictStr = "all", lines: StrictInt = 10) -> str:
+        return diagnostic_call("run_diagnostics", check=check, lines=lines)
+
+    @server.tool(
+        name="read_logs",
+        description="Read redacted logs after local approval. source: demiarch, hyprland, "
+                    "bar, bar-state, pipewire, wireplumber, networkmanager, bluetooth, or "
+                    "settings-audit. For demiarch, unit may select demiarch-ollama.service, "
+                    "demiarch-auto-update.service, demiarch-auto-update.timer, "
+                    "demiarch-browser-color.service, or demiarch-browser-color.path. "
+                    "Default 20 lines; maximum 200.",
+    )
+    def read_logs(
+        source: StrictStr, lines: StrictInt = 20, unit: StrictStr | None = None
+    ) -> str:
+        return diagnostic_call("read_logs", source=source, lines=lines, unit=unit)
 
     if allow_writes is not True:
         return server

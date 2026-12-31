@@ -86,8 +86,11 @@ def read_small(path, limit=MAX_FILE):
         return ""
 
 
-def tail_file(path, lines=LINES):
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+def tail_file(path, lines=LINES, nofollow=False):
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if nofollow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("not a regular file")
@@ -278,6 +281,12 @@ def journal(*filters):
     return ["journalctl", "--boot", "--lines=200", "--no-pager", "--output=short-iso",
             "--no-hostname", *filters]
 
+
+DIAGNOSTIC_COMMANDS = {
+    "hyprland-configerrors": ("hyprctl", "configerrors"),
+    "failed-system": ("systemctl", "--failed", "--no-legend", "--plain", "--no-pager"),
+    "failed-user": ("systemctl", "--user", "--failed", "--no-legend", "--plain", "--no-pager"),
+}
 
 JOURNAL_NOTICE = re.compile(
     r"(?i)(permission denied|not permitted|not seeing messages|insufficient permission|"
@@ -553,11 +562,12 @@ class Session:
             text = "\n".join(out.splitlines()[-LINES:]) if tail else out
             raw[name] = text if text.strip() else ("(Unavailable.)" if code != 0 else "(No entries.)")
 
-        command("hyprland-configerrors", "Hyprland configuration errors", ["hyprctl", "configerrors"])
+        command("hyprland-configerrors", "Hyprland configuration errors",
+                list(DIAGNOSTIC_COMMANDS["hyprland-configerrors"]))
         command("failed-units", "failed system services",
-                ["systemctl", "--failed", "--no-legend", "--plain", "--no-pager"])
+                list(DIAGNOSTIC_COMMANDS["failed-system"]))
         command("failed-user", "failed user services",
-                ["systemctl", "--user", "--failed", "--no-legend", "--plain", "--no-pager"])
+                list(DIAGNOSTIC_COMMANDS["failed-user"]))
         raw["failed-units"] = ("System services:\n" + raw["failed-units"]
                                + "\n\nUser services:\n" + raw.pop("failed-user"))
         command("journal-user", "the user journal", journal("--user"), tail=True)
@@ -655,24 +665,34 @@ sys.exit(0 if response == Gtk.ResponseType.OK else 1)
 """
 
 
-def request_local_approval():
+def request_local_approval(logs=False):
     """Ask the person at the computer. Refuse when no local dialog can be shown."""
     import sys
 
+    outcome = "No logs were returned." if logs else "No report was collected."
+    dialog = APPROVAL_DIALOG
+    text = APPROVAL_TEXT
+    if logs:
+        dialog = dialog.replace("Allow an agent to create a bug report draft?",
+                                "Allow an agent to read redacted logs?")
+        dialog = dialog.replace("Create draft", "Read logs")
+        text = ("An agent wants to read recent logs or the settings change log. "
+                "Personal data is removed before the logs are shared with the agent. "
+                "This approval applies to this request only.")
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        raise ReportError("A local approval dialog is unavailable. No report was collected.")
+        raise ReportError("A local approval dialog is unavailable. " + outcome)
     try:
         result = subprocess.run(
-            [sys.executable, "-B", "-c", APPROVAL_DIALOG],
-            input=APPROVAL_TEXT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            [sys.executable, "-B", "-c", dialog],
+            input=text, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             text=True, timeout=65, check=False)
     except subprocess.TimeoutExpired as exc:
-        raise ReportError("Local approval timed out. No report was collected.") from exc
+        raise ReportError("Local approval timed out. " + outcome) from exc
     except OSError as exc:
         raise ReportError(
-            "A local approval dialog is unavailable. No report was collected.") from exc
+            "A local approval dialog is unavailable. " + outcome) from exc
     if result.returncode == 2:
-        raise ReportError("A local approval dialog is unavailable. No report was collected.")
+        raise ReportError("A local approval dialog is unavailable. " + outcome)
     return result.returncode == 0
 
 
