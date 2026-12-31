@@ -93,10 +93,10 @@ bar_panel_toggle() {
     read -r stored_app stored_pid _ < "$file" || true
     if [[ $stored_pid =~ ^[0-9]+$ ]] && kill -0 "$stored_pid" 2>/dev/null; then
       kill "$stored_pid" 2>/dev/null || true
-      local _
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
+      local i
+      for ((i = 0; i < 50; i++)); do
         kill -0 "$stored_pid" 2>/dev/null || break
-        sleep 0.05
+        sleep 0.01
       done
       rm -f "$file"
       if [[ $stored_app == "$app" ]]; then

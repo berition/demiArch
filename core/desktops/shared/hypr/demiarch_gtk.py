@@ -1405,17 +1405,29 @@ if dismiss:
     os.environ["DEMIARCH_PANEL_TOKEN"] = dismiss.pop(0)
 parent = os.getppid()
 term = []
+rfd, wfd = os.pipe()
+os.set_blocking(rfd, False)
+os.set_blocking(wfd, False)
+signal.set_wakeup_fd(wfd, warn_on_full_buffer=False)
 signal.signal(signal.SIGTERM, lambda *_: term.append(1))
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 # SIGTERM is blocked at spawn so a switch right after opening cannot kill the proxy
 # before this handler is installed; a pending SIGTERM is delivered once unblocked.
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 while True:
-    try:
-        ready, _, _ = select.select([0], [], [], 0.2)
-    except (InterruptedError, OSError):
+    if not term:
+        try:
+            ready, _, _ = select.select([0, rfd], [], [], 0.2)
+        except (InterruptedError, OSError):
+            ready = []
+    else:
         ready = []
-    if ready:
+    if rfd in ready:
+        try:
+            os.read(rfd, 64)
+        except OSError:
+            pass
+    if 0 in ready:
         try:
             data = os.read(0, 64)
         except OSError:
@@ -1425,8 +1437,16 @@ while True:
     if term:
         if dismiss:
             try:
-                subprocess.run(dismiss, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=3)
+                # Fire-and-forget so the proxy exits immediately on SIGTERM instead of
+                # deadlocking with the daemon's release_resident_bar_panel() proc.wait()
+                # and bar-panel.sh's flock wait loop.
+                subprocess.Popen(
+                    dismiss,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
             except Exception:
                 pass
         elif owner > 1:
@@ -1494,6 +1514,9 @@ def register_resident_bar_panel(app_id, dismiss_cmd=None):
     finally:
         if blocked is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    # Reap the proxy promptly when it exits on SIGTERM so kill -0 in bar-panel.sh
+    # does not see a zombie waiting for release_resident_bar_panel().
+    threading.Thread(target=proc.wait, name="panel-proxy-reap", daemon=True).start()
     _resident_panel["proc"] = proc
     _resident_panel["app_id"] = app_id
     _resident_panel["token"] = token
@@ -2292,7 +2315,7 @@ end)
 
 
 
-POPUP_OPEN_ANIM_MS = 140
+POPUP_OPEN_ANIM_MS = 50
 POPUP_CLOSE_ANIM_MS = 90
 _popup_anim_enabled_cache = None
 
@@ -2406,7 +2429,7 @@ class PopupOpacityAnimation:
         self.driver = None
         self._start_value = 0.0
         self._end_value = 1.0
-        self._duration = 0.14
+        self._duration = POPUP_OPEN_ANIM_MS / 1000.0
         self._started_at = 0.0
         self._on_done = None
         self.running = False
@@ -3244,6 +3267,7 @@ class FloatingPopupPlacer:
         # the user has dragged it away from that corner or from a centred resize of it.
         # Consider both _early_size (what window.open resized to) and _seen_size (GTK's
         # first size-allocate), and never mark an unplaced or off-screen popup as dragged.
+        was_placed_once = self._placed_once
         initial_candidates = []
         if (self._last_placed_pos is None and self._seen_size is not None
                 and not self._user_dragged and w > 1 and h > 1):
@@ -3423,10 +3447,13 @@ class FloatingPopupPlacer:
             return resized
 
         tol = scale_placement_tolerance(target_mon)
-        if (self._compositor_placed and not self._placed_once and not resized
-                and abs(tx - cx) <= tol and 0 < (ty - cy) <= 8
-                and self._slide_defer_count < 4):
+        if (self._compositor_placed and not was_placed_once and not resized
+                and abs(tx - cx) <= tol and 0 < abs(ty - cy) <= 8
+                and self._slide_defer_count < 8):
             self._slide_defer_count += 1
+            self._placed_once = False
+            self._last_placed_pos = None
+            self._last_placed_size = None
             popup_debug_log(
                 "placer", "defer_slide",
                 trigger=self._last_trigger, attempt=self._slide_defer_count,
@@ -3440,7 +3467,7 @@ class FloatingPopupPlacer:
                     if self._active:
                         self.schedule(initial=True)
                     return False
-                self._initial_poll_source = GLib.timeout_add(15, _retry_slide)
+                self._initial_poll_source = GLib.timeout_add(8, _retry_slide)
             return False
 
         if callable(self._on_guard):

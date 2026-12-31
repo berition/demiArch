@@ -1394,5 +1394,125 @@ class HyprlandSocketAndTimingTests(unittest.TestCase):
         self.assertEqual(m_async.call_count, 0)
 
 
+    def test_popup_open_animation_duration_is_snappy(self):
+        """Open fade duration stays fast so panels reach full visibility without a 140 ms drag."""
+        self.assertLessEqual(dg.POPUP_OPEN_ANIM_MS, 60)
+        self.assertGreaterEqual(dg.POPUP_OPEN_ANIM_MS, 30)
+
+    def test_hyprfocus_slide_defers_after_size_allocate_both_directions(self):
+        """When size-allocate has already set _seen_size, a +/-5px hyprfocus slide still defers."""
+        mon = {
+            "name": "DP-4", "x": 0, "y": 0, "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 0, "focused": True, "reserved": [0, 44, 0, 44],
+        }
+        # Bluetooth at southeast: target is (2106, 1058) for 446x330 on 2560x1440 logical.
+        for offset in (-5, 5):
+            client = {
+                "address": "0xbt", "class": "org.demiarch.panel.southeast",
+                "pid": os.getpid(), "mapped": True, "at": [2106, 1058 + offset], "size": [446, 330],
+            }
+            dispatches = []
+
+            def query(args, _client=client):
+                if args == ["clients"]:
+                    return [dict(_client)]
+                if args == ["monitors"]:
+                    return [dict(mon)]
+                if args == ["cursorpos"]:
+                    return {"x": 2400, "y": 1400}
+                return []
+
+            def dispatch(expr, _dispatches=dispatches):
+                _dispatches.append(expr)
+                return True
+
+            placer = dg.FloatingPopupPlacer(
+                None, "southeast", "org.demiarch.panel.southeast",
+                hypr_query=query, hypr_dispatch=dispatch,
+            )
+            placer._compositor_placed = True
+            placer._seen_size = (446, 330)
+            placer.place_once()
+            self.assertEqual(dispatches, [], f"offset={offset} should defer instead of moving mid-slide")
+            self.assertFalse(placer._placed_once)
+            # Once hyprfocus settles at 1058, placement completes with zero moves.
+            client["at"] = [2106, 1058]
+            placer.place_once()
+            self.assertEqual(dispatches, [])
+            self.assertTrue(placer._placed_once)
+
+    def test_resident_proxy_wakes_immediately_on_sigterm(self):
+        """SIGTERM must wake the resident panel proxy out of select() immediately (not wait 200 ms)."""
+        import signal as _signal
+        proc = subprocess.Popen(
+            [sys.executable, "-c", dg._RESIDENT_PROXY_CODE, "0", "tok-fast", "/bin/true"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            time.sleep(0.06)
+            t0 = time.monotonic()
+            proc.send_signal(_signal.SIGTERM)
+            proc.wait(timeout=2.0)
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            self.assertLess(elapsed_ms, 120.0, f"proxy SIGTERM exit took {elapsed_ms:.1f} ms")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=1.0)
+
+    def test_resident_proxy_dismiss_does_not_deadlock_switch(self):
+        """Switching from a resident menu (e.g. Notifications -> Sound) must not deadlock.
+
+        When bar-panel.sh SIGTERMs the resident proxy while holding the pidfile lock,
+        the proxy must detach the dismiss command and exit immediately so bar-panel.sh
+        does not burn its 500 ms wait loop while the daemon's release_resident_bar_panel()
+        waits for the proxy to exit.
+        """
+        with tempfile.TemporaryDirectory() as rt:
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = rt
+            old_rt = os.environ.get("XDG_RUNTIME_DIR")
+            os.environ["XDG_RUNTIME_DIR"] = rt
+            marker = Path(rt) / "dismiss-finished"
+            try:
+                # Simulate a daemon dismiss command that waits briefly (like a socket
+                # round-trip to demiarch_menu.py daemon) before recording its token.
+                dismiss = [
+                    sys.executable, "-c",
+                    "import os, pathlib, sys, time; time.sleep(0.15); "
+                    "pathlib.Path(sys.argv[1]).write_text(os.environ.get('DEMIARCH_PANEL_TOKEN', ''))",
+                    str(marker),
+                ]
+                proxy = dg.register_resident_bar_panel("notifications", dismiss)
+                self.assertIsNotNone(proxy)
+                tok = dg.resident_bar_panel_token()
+                t0 = time.monotonic()
+                res = subprocess.run(
+                    ["bash", "-c", f'source "{HYPR_DIR}/bar-panel.sh"; bar_panel_toggle sound'],
+                    env=env, capture_output=True, text=True, timeout=3.0,
+                )
+                elapsed_ms = (time.monotonic() - t0) * 1000.0
+                self.assertEqual(res.returncode, 0, res.stderr)
+                # Must finish well before the 150 ms dismiss sleeps and far below the 500 ms poll cap.
+                self.assertLess(elapsed_ms, 120.0, f"bar_panel_toggle took {elapsed_ms:.1f} ms")
+                # Dismiss still runs to completion with the original generation token.
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not marker.exists():
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists(), "detached dismiss command did not run")
+                self.assertEqual(marker.read_text(), str(tok))
+                # Sound remains the pidfile owner after the old panel releases its proxy.
+                dg.release_resident_bar_panel(token=tok)
+                pidfile = Path(rt) / f"demiarch-bar-panel.{os.getuid()}"
+                self.assertTrue(pidfile.exists())
+                self.assertEqual(pidfile.read_text().strip().split()[0], "sound")
+            finally:
+                dg.release_resident_bar_panel()
+                if old_rt is None:
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                else:
+                    os.environ["XDG_RUNTIME_DIR"] = old_rt
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
