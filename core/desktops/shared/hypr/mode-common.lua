@@ -426,18 +426,7 @@ hl.bind("ALT + SHIFT + Tab", function()
   hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top" }))
 end)
 hl.bind("SUPER + R", hl.dsp.exec_cmd(home .. "/.config/hypr/launcher.sh"))
-local files_command = "nautilus"
-if type(demiarch_chosen_app) == "function" then
-  files_command = demiarch_chosen_app("files", "nautilus")
-else
-  -- hyprland.lua loads binds.lua first. When this file is read on its own, the helper reads
-  -- the saved choice at launch time.
-  local file = io.open(home .. "/.local/state/demiarch/app-choices", "r")
-  if file then
-    file:close()
-    files_command = hypr .. "app-open.sh --keybind files"
-  end
-end
+local files_command = hypr .. "app-open.sh --keybind files"
 hl.bind("SUPER + D", hl.dsp.exec_cmd(files_command))
 hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + SHIFT + L", hl.dsp.exec_cmd("loginctl lock-session"))

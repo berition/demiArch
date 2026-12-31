@@ -163,15 +163,16 @@ class AppChoiceLaunchTests(unittest.TestCase):
         self.assertEqual(len(launched), 1, (command, launched))
         return launched[0]
 
-    def test_no_saved_choices_keeps_original_bindings_in_both_modes(self):
-        sheet = f"ghostty --class=org.demiarch.float -e less {self.home}/.config/hypr/cheatsheet.txt"
+    def test_no_saved_choices_keeps_default_apps_in_both_modes(self):
+        launcher = f"{self.home}/.config/hypr/app-open.sh --keybind "
+        sheet = f"{launcher}terminal --class=org.demiarch.float -e less {self.home}/.config/hypr/cheatsheet.txt"
         expected = {
-            "SUPER + T": "ghostty",
-            "SUPER + Return": "ghostty",
+            "SUPER + T": launcher + "terminal",
+            "SUPER + Return": launcher + "terminal",
             "SUPER + slash": sheet,
-            "SUPER + W": "brave-origin --new-window",
-            "SUPER + B": "brave-origin --new-window",
-            "SUPER + D": "nautilus",
+            "SUPER + W": launcher + "browser",
+            "SUPER + B": launcher + "browser",
+            "SUPER + D": launcher + "files",
         }
         for mode in ("floating", "tiling"):
             with self.subTest(mode=mode):
@@ -180,6 +181,10 @@ class AppChoiceLaunchTests(unittest.TestCase):
                 self.assertEqual(self.press(bindings["SUPER + T"]), ["ghostty"])
                 self.assertEqual(self.press(bindings["SUPER + B"]), ["brave-origin", "--new-window"])
                 self.assertEqual(self.press(bindings["SUPER + D"]), ["nautilus"])
+                self.assertEqual(
+                    self.press(bindings["SUPER + slash"]),
+                    ["ghostty", "--class=org.demiarch.float", "-e", "less",
+                     f"{self.home}/.config/hypr/cheatsheet.txt"])
         for category, app in (("browser", ["brave-origin", "--new-window"]),
                               ("files", ["nautilus"]), ("terminal", ["ghostty"])):
             self.assertEqual(self.run_cmd([HELPER, category]).returncode, 0)
@@ -204,13 +209,39 @@ class AppChoiceLaunchTests(unittest.TestCase):
         self.check_chosen("firefox", "firefox")
         self.check_chosen("chrome", "google-chrome")
 
-    def test_partial_choice_keeps_other_default_bindings(self):
+    def test_partial_choice_keeps_other_default_apps(self):
         self.choose("files=thunar\n")
         for mode in ("floating", "tiling"):
             b = self.bindings(mode)
-            self.assertEqual(b["SUPER + T"], "ghostty")
-            self.assertEqual(b["SUPER + W"], "brave-origin --new-window")
+            self.assertEqual(self.press(b["SUPER + T"]), ["ghostty"])
+            self.assertEqual(self.press(b["SUPER + W"]), ["brave-origin", "--new-window"])
             self.assertEqual(self.press(b["SUPER + D"]), ["thunar"])
+
+    def test_choices_changed_after_loading_apply_without_reloading(self):
+        # No hyprctl call is needed: the bindings loaded at startup read the file on each press.
+        self.executable(self.bin / "hyprctl", "exit 1\n")
+        terminal = f"{self.home}/.config/hypr/cheatsheet.txt"
+        for mode in ("floating", "tiling"):
+            with self.subTest(mode=mode):
+                self.choices.unlink(missing_ok=True)
+                b = self.bindings(mode)
+                self.assertEqual(self.press(b["SUPER + D"]), ["nautilus"])
+                self.choose("browser=firefox\nterminal=kitty\nfiles=thunar\n")
+                self.assertEqual(self.press(b["SUPER + D"]), ["thunar"])
+                for key in ("SUPER + T", "SUPER + Return"):
+                    self.assertEqual(self.press(b[key]), ["kitty"])
+                self.assertEqual(self.press(b["SUPER + slash"]),
+                                 ["kitty", "--class=org.demiarch.float", "less", terminal])
+                for key in ("SUPER + W", "SUPER + B"):
+                    self.assertEqual(self.press(b[key]), ["firefox", "--new-window"])
+                self.choose("browser=chrome\nterminal=ghostty\nfiles=nautilus\n")
+                self.assertEqual(self.press(b["SUPER + D"]), ["nautilus"])
+                self.assertEqual(self.press(b["SUPER + T"]), ["ghostty"])
+                self.assertEqual(self.press(b["SUPER + B"]), ["google-chrome", "--new-window"])
+                self.choose("files=thunar\n")
+                self.assertEqual(self.press(b["SUPER + D"]), ["thunar"])
+                self.choices.unlink()
+                self.assertEqual(self.press(b["SUPER + D"]), ["nautilus"])
 
     def test_empty_category_opens_app_drawer(self):
         launcher = self.home / ".config" / "hypr" / "launcher.sh"
