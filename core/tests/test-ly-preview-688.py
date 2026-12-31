@@ -462,10 +462,13 @@ class LyPreviewWidgetTest(unittest.TestCase):
         self.assertFalse(widget._on_tick())
         self.assertFalse(widget._on_flash_tick())
 
+        self.win.hide()
+        self.pump(0.05)
         win = self.Gtk.Window()
         win.set_default_size(400, 260)
         win.add(widget)
         win.show_all()
+        win.present()
         self.pump(0.3)
         try:
             self.assertTrue(widget._has_drawn)

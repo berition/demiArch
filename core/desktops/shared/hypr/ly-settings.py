@@ -1090,10 +1090,11 @@ class LoginScreenSettings:
     def on_preview_focus(self, window, focus_widget):
         if self.closed or self.preview is None or window is not self.preview_pointer_window:
             return
-        if not window.get_realized():
-            return
-        if focus_widget is not None and not focus_widget.get_realized():
-            return
+        if window is not None:
+            if not window.get_realized():
+                return
+            if focus_widget is not None and not focus_widget.get_realized():
+                return
         self.preview.set_hover(self._region_for_widget(focus_widget))
 
     def on_preview_pointer(self, window, event):
