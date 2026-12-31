@@ -556,7 +556,7 @@ loading_screen_works() {
 # Wobbly windows with the chosen settings: on, with these numbers, and tiled windows don't.
 wobbly_windows_enabled() {
   local f=$repo/desktops/shared/hypr
-  grep -qF 'wobble = { enabled = true, intensity = 0.8, stiffness = 300, damping = 30, mesh = 20 },' "$f/visuals.lua" \
+  grep -qF 'wobble = { enabled = true, intensity = 1.0, stiffness = 400, damping = 24, mass = 0.0001, mesh = 5 },' "$f/visuals.lua" \
     && grep -qF 'hl.window_rule({ match = { float = false }, no_wobble = true })' "$f/rules.lua"
 }
 
