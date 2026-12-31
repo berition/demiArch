@@ -428,6 +428,40 @@ class AdvancedDiskTests(unittest.TestCase):
         self.load("bitlocker")
         self.invalid("refusing to format /dev/sda3", "/ /dev/sda rest\n/home /dev/sda3 2GiB\n")
 
+    def test_plan_refuses_ntfs_and_bitlocker_targets(self):
+        for fs in ("ntfs", "ntfs3", "BitLocker"):
+            # Cover filesystems reported by both tools and those found only by blkid.
+            for cached in (True, False):
+                for action in ("/ /dev/sda1 format", "/home /dev/sda1 keep"):
+                    with self.subTest(fs=fs, cached=cached, action=action):
+                        self.load("single")
+                        existing_layout(self.cfg)
+                        self.dev("/dev/sda1")["fstype"] = fs if cached else None
+                        self.cfg["blkid"]["/dev/sda1"]["TYPE"] = fs
+                        plan = action + "\n"
+                        if not action.startswith("/ "):
+                            plan = "/ /dev/sda 25GiB\n" + plan
+                        modes = [{}]
+                        if action == "/ /dev/sda1 format":
+                            modes.append({
+                                "args": ["--advanced", "--no-tui", "--plan",
+                                         str(self.base / "plan with spaces")],
+                                "env_extra": {
+                                    "DEMIARCH_ADVANCED_TEST": "demiarch-advanced-loop-or-mock-test",
+                                    "DEMIARCH_USER": "alex",
+                                    "DEMIARCH_PASSWORD": "test-password",
+                                    "DEMIARCH_PROFILE": "minimal"},
+                            })
+                        for kwargs in modes:
+                            result = self.invalid("/dev/sda1", plan, **kwargs)
+                            self.assertIn(fs, result.stderr)
+                            self.assertIn("contains " + fs, result.stderr)
+                            self.assertIn("Nothing on your drives was changed.", result.stderr)
+                            for command in self.commands:
+                                self.assertNotIn(command[0], WRITERS, command)
+                            self.assertTrue(any(c[0] == "blkid" and c[-1] == "/dev/sda1"
+                                                for c in self.commands))
+
     def test_existing_partition_parser_refusals(self):
         self.load("multi")
         existing_layout(self.cfg)

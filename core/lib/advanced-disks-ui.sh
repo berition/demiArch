@@ -189,15 +189,6 @@ aui_inventory() {
   AUI_DISKS_TEXT+=$'\n'"$warnings"
 }
 
-# Windows filesystems must remain untouched by the interactive installer.
-aui_windows_fs() {
-  local fs
-  for fs in "$@"; do
-    case ${fs,,} in ntfs|ntfs3|bitlocker) return 0 ;; esac
-  done
-  return 1
-}
-
 aui_existing_available() {
   local m=$1 dev=$2 other
   [[ ${AD_DEV["$dev.type"]:-} == part && ${AD_DEV["$dev.parent"]:-} == "${AD_DEV["$dev.owner"]:-}" ]] || return 1
@@ -205,7 +196,7 @@ aui_existing_available() {
   [[ -n ${AD_DEV["$dev.partuuid"]:-} && ${AD_DEV["$dev.partuuid"]} != 00000000-0000-0000-0000-000000000000 ]] || return 1
   adv_protected "$dev"
   [[ -z $AD_PROTECTED ]] || return 1
-  if aui_windows_fs "${AD_DEV["$dev.fstype"]:-}" "${AD_DEV["$dev.fs"]:-}" "${AD_DEV["$dev.bt"]:-}"; then return 1; fi
+  if ! adv_check_windows_fs "$dev" "${AD_DEV["$dev.fstype"]:-}" "${AD_DEV["$dev.fs"]:-}" "${AD_DEV["$dev.bt"]:-}"; then return 1; fi
   for other in / /home swap; do
     if [[ $other != "$m" && ${AUI_EXISTING[$other]:-} == "$dev" && ${AUI_SIZE[$other]:-} != skip ]]; then
       return 1
@@ -440,14 +431,8 @@ aui_build_plan() {
   # partition automatically and reports an error if there is no room.
   for m in / /home swap; do
     [[ -n ${AUI_EXISTING[$m]:-} && ${AUI_SIZE[$m]:-} != skip ]] || continue
-    # Saved plans can name NTFS partitions; interactive choices leave them untouched.
-    if ! adv_blkid "${AUI_EXISTING[$m]}"; then
-      printf 'error: cannot check the filesystem of %s: %s\n' "${AUI_EXISTING[$m]}" "$AD_B_ERROR" > "$AUI_TMP/error"
-      return 1
-    fi
-    if aui_windows_fs "${AD_B[TYPE]:-}"; then
-      printf 'error: %s contains %s and is read-only here. Choose another partition.\n' \
-        "${AUI_EXISTING[$m]}" "${AD_B[TYPE]}" > "$AUI_TMP/error"
+    if ! adv_check_windows_target "${AUI_EXISTING[$m]}"; then
+      printf 'error: %s\n' "$AD_WINDOWS_ERROR" > "$AUI_TMP/error"
       return 1
     fi
     printf '%s %s %s\n' "$m" "${AUI_EXISTING[$m]}" "${AUI_ACTION[$m]}" >> "$AUI_TMP/plan"

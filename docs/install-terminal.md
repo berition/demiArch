@@ -277,6 +277,9 @@ swap  /dev/sda4  keep
 To create a new swap partition in free space, use `swap /dev/sda 4GiB`.
 To erase and recreate swap on `/dev/sda4`, use `swap /dev/sda4 format`.
 
+Both the interactive installer and saved plan files refuse to format or keep
+NTFS and BitLocker partitions.
+
 The preview shows every existing partition with its device, size, filesystem
 and label, and marks it **format (erases)**, **keep (not formatted)** or
 **not touched**.

@@ -602,7 +602,7 @@ class AdvancedExecutorTests(unittest.TestCase):
         root = "/ /dev/sda1 format"
         cases = [
             (["/ /dev/sda3 format"], None, "root (/) on /dev/sda3 is 2147483648 bytes"),
-            ([root, "/home /dev/sda4 keep"], None, "ntfs is not a supported filesystem"),
+            ([root, "/home /dev/sda4 keep"], None, "/dev/sda4 contains ntfs and is read-only here"),
             ([root, "/home /dev/sda9 keep"], None, "device not found: /dev/sda9"),
             (["/ /dev/sda format"], None, "/dev/sda is not a partition"),
             ([root, "/home /dev/sda keep"], None, "/dev/sda is not a partition"),
